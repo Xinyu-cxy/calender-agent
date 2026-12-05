@@ -1,0 +1,3 @@
+# node_modules 必须在镜像内用 npm ci 重装（宿主是 Windows 二进制，容器是 Linux）
+node_modules/
+dist/

@@ -11,6 +11,7 @@
 | 2026-12-05 | 企业微信集成暂缓 | 用户确认跳过；列入 architecture.md「未来扩展」，Agent 设计保持渠道无关 |
 | 2026-12-05 | 日历组件手写，不用 FullCalendar | 虚线预览块/Diff 高亮/内嵌确认按钮等 AI 交互高度定制 |
 | 2026-12-05 | 不引入 LangChain，手写 Agent 循环 | 逻辑透明可控，利于学习 Agent 机制 |
+| 2026-12-05 | 用户首轮反馈调整（迁移 9107e8f54179） | Todo 去掉优先级/分类；Category 去掉 icon、不预置；事件弹窗内联新建分类（名称+颜色）；工具栏移除分类筛选；日程块/月视图 chip 去掉左侧色条 |
 
 ## 每阶段协作方式（固定约定）
 
@@ -38,41 +39,48 @@
   - [x] `docker build` 成功（镜像可构建）
 - **知识点**：monorepo 分层、ASGI/FastAPI 基础、Vite dev proxy、Docker 层缓存、Agent 全景预览（architecture.md 第 6 节）
 
-### ⬜ 阶段 1：数据层与基础 CRUD API ← 下一步
+### ✅ 阶段 1：数据层与基础 CRUD API（2026-12-05 完成）
 
 - **目标**：完成 Category / Event / Todo 数据建模与 REST API，日历应用的数据地基。
 - **交付物**：
-  - `db/`：Engine、SessionLocal、依赖注入（FastAPI Depends）
-  - `models/`：Category、Event（含 series_id、user_id 预留）、Todo；Alembic 迁移基线
-  - `schemas/` + `services/` + `api/routes/`：三组资源的完整 CRUD、时间范围查询、分类筛选
-  - 种子数据脚本（示例分类 + 若干日程，方便前端开发）
-  - pytest：每个接口的正常/异常用例
+  - `db/session.py`：Engine、SessionLocal、Base、get_db 依赖注入、SQLite 外键 PRAGMA、local_now 时间约定
+  - `core/exceptions.py`：业务异常（NotFound/BadRequest/Conflict）→ main.py 统一映射 404/400/409
+  - `models/`：Category、Event、EventSeries、Todo（含 series_id、user_id 预留、source 来源标记）
+  - Alembic 迁移基线（初始迁移 c7a4e346cf9f，render_as_batch 适配 SQLite 改表）
+  - `schemas/`：Create/Update/Read 三套契约 + LocalDatetime（自动剥离时区后缀）
+  - `services/` + `api/routes/`：三组资源完整 CRUD、时间范围交集查询、分类/状态筛选
+  - `scripts/seed.py`：种子数据（5 分类 + 本周 6 日程 + 3 待办），幂等可重跑
+  - pytest 22 个用例（含重叠允许、范围交集、外键置空、PATCH 跨字段校验等边界）
 - **验收标准**：
-  - [ ] `/docs` 里能完成日程/待办/分类的增删改查
-  - [ ] 时间重叠的日程可以正常创建（不拒绝、不报错）
-  - [ ] 按时间范围查询接口返回正确（供日历视图使用）
-  - [ ] 测试全绿
-- **知识点**：ORM 与迁移的意义、Pydantic 契约模式、REST 资源设计、 SQLAlchemy Session 生命周期
+  - [x] `/docs` 里能完成日程/待办/分类的增删改查
+  - [x] 时间重叠的日程可以正常创建（不拒绝、不报错）
+  - [x] 按时间范围查询接口返回正确（交集语义，供日历视图使用）
+  - [x] 测试全绿（22 passed），ruff 全绿
+- **知识点**：ORM 与迁移的意义、Pydantic 契约模式、REST 资源设计、依赖注入、SQLite 外键陷阱
 
-### ⬜ 阶段 2：前端日历核心视图 + Todo 面板
+### ✅ 阶段 2：前端日历核心视图 + Todo 面板（2026-12-05 完成）
 
 - **目标**：可用的手动日程管理界面（AI 功能之前的完整底座）。
 - **交付物**：
-  - `api/`：后端接口 TS 封装 + TanStack Query hooks
-  - 日/周/月视图（时间轴网格、今天定位、视图切换）；年视图（热力概览）可延后
-  - 重叠日程并排布局算法（同一时段多日程分栏展示）
-  - 日程创建/编辑弹窗（标题、起止、分类颜色、备注）
-  - 分类筛选；Todo 面板（列表、勾选完成、拖拽到日历时间轴转为日程）
-  - Zustand UI 状态；基础设计系统（CSS 变量、色板）
-  - 前端 Dockerfile（node 构建 → nginx）+ compose frontend 服务
+  - `api/`：types.ts（与后端契约对齐）、client.ts（fetch 封装 + ApiError）、datetime.ts（naive 本地时间统一转换）
+  - 日/周视图 TimeGridView（24h 时间轴网格、当前时间红线、点击空白预填新建、自动滚到早 8 点）；月视图 MonthView（chip 摘要 + 跳转日视图）；年视图延后（见偏差记录）
+  - ⭐ `layout.ts` 重叠日程并排布局算法（区间分簇 + 贪心分列，纯函数）+ 7 个 vitest 单测
+  - EventDialog 新建/编辑弹窗（useState 初值 + key 重挂载初始化，Esc/遮罩关闭，本地+后端双层校验）
+  - CalendarToolbar：视图切换、翻页、今天、新建、分类颜色筛选（客户端过滤）
+  - TodoPanel：状态过滤（待办/已完成/全部）、回车快速添加、勾选完成、过期 DDL 标红、拖拽源
+  - Todo 拖入时间轴 → 预填新建弹窗（标题/分类/预估时长）→ 用户确认写入（不静默创建）
+  - Zustand uiStore（视图/日期/弹窗/筛选）+ TanStack Query（服务器状态）+ CSS 变量设计系统
+  - 前端 Dockerfile（node 构建 → nginx 多阶段）+ nginx.conf（SPA 回退 + /api 反代 + SSE 预留）+ compose frontend 服务
+  - 后端容器启动自动执行 `alembic upgrade head`；前后端 .dockerignore；BASE_REGISTRY 镜像源参数化
 - **验收标准**：
-  - [ ] 三种视图切换流畅，数据来自后端 API
-  - [ ] 创建两个重叠日程，UI 并排分栏不遮挡
-  - [ ] Todo 拖到日历某时段生成日程
-  - [ ] `docker compose up` 一键起全栈
-- **知识点**：React 组件拆分与受控组件、TanStack Query 缓存模型、时间轴布局算法（区间分组）、HTML5 拖拽
+  - [x] 三种视图切换流畅，数据来自后端 API（dev 模式联调通过：页面 + 代理 + 种子数据）
+  - [x] 创建两个重叠日程，UI 并排分栏不遮挡（布局算法 7 个单测覆盖：部分重叠/链式/包含/相接/跨天）
+  - [x] Todo 拖到日历某时段生成日程（drop → 预填弹窗 → 确认写入）
+  - [x] `docker compose up -d --build` 一键起全栈（8080 端口验证：前端页面 + /api 反代 + 容器内迁移与种子数据）
+  - [x] `npm run build` / `npm run test`(7 passed) / `npm run lint`(0 问题) 全绿
+- **知识点**：React 组件拆分、TanStack Query 缓存模型（queryKey 设计/失效）、时间轴布局算法、HTML5 拖拽（dataTransfer）、React 表单初始化范式（初值 vs effect 回填）、Docker 多阶段构建与 .dockerignore
 
-### ⬜ 阶段 3：Agent 核心 —— 工具调用循环 + 流式对话 ⭐
+### ⬜ 阶段 3：Agent 核心 —— 工具调用循环 + 流式对话 ⭐ ← 下一步
 
 - **目标**：跑通第一个真正的 Agent：自然语言查询/理解日历，全链路流式。
 - **交付物**：
@@ -156,4 +164,8 @@
 
 > 实施过程中与原计划的偏差（范围调整、技术改道）记录在这里，注明日期与原因。
 
-（暂无）
+- 2026-12-05（阶段 2）**年视图延后**：日/周/月已覆盖核心场景，年视图（热力概览）优先级低，待主线功能完成后按需补充。
+- 2026-12-05（阶段 2）**月视图跨天日程简化**：多天日程仅在开始日显示 chip；Todo 拖拽目标仅日/周时间轴（月视图无时间轴语义）。
+- 2026-12-05（阶段 2）**Docker 基础镜像走国内加速**：本机 Docker 首选加速器 xuanyuan.me 已停止免费服务（403），基础镜像源参数化为 `BASE_REGISTRY` 构建参数，compose 默认 `docker.1ms.run/library`；国际网络改回 `docker.io/library` 即可，Dockerfile 本身保持标准。
+- 2026-12-05（阶段 2）**容器启动自动迁移**：原计划手动执行 `alembic upgrade head`，改为容器 CMD 内置「先迁移后启动」，避免全新部署忘跑迁移导致 no such table。
+- 2026-12-05（阶段 2 反馈）**分类筛选 UI 暂时移除**：原需求「支持按分类筛选视图」，用户反馈分类不在顶部展示；筛选入口待用户明确期望的位置/形式后再实现（后端 category_id 查询参数保留可用）。

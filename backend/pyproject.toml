@@ -9,6 +9,7 @@ dependencies = [
     "pydantic>=2.8.0",
     "pydantic-settings>=2.4.0",
     "sqlalchemy>=2.0.30",
+    "alembic>=1.13.0",
 ]
 
 [project.optional-dependencies]
@@ -28,9 +29,15 @@ include = ["app*"]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+# Alembic 自动生成的迁移脚本不做 lint（生成代码风格不受我们控制）
+extend-exclude = ["migrations/versions"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI 官方惯用法就是把 Depends/Query 写在参数默认值里，B008 属误报
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Query", "fastapi.Path"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

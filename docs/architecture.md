@@ -1,6 +1,6 @@
 # 系统架构设计
 
-> 本文档随阶段推进持续修订。当前对应进度：**阶段 0（项目骨架）**。
+> 本文档随阶段推进持续修订。当前对应进度：**阶段 2（前端日历核心视图）**。
 > 面向读者的双重目标：① 作为开发的架构契约；② 作为 Agent 开发的学习材料（重点章节是第 6 节）。
 
 ## 1. 系统总览
@@ -86,45 +86,69 @@ backend/
 1. 依赖方向单向：`api → services → models/db`，禁止反向；路由层不写业务逻辑。
 2. `agent/tools.py` 里的工具实现只调用 `services`，不直接操作 ORM——**AI 与人工共用同一套业务规则**。
 
-## 4. 前端结构规划（阶段 2 建成）
+## 4. 前端结构（阶段 2 已落地）
 
 ```
 frontend/src/
-├── api/            # 后端接口封装（fetch + TS 类型，与后端 schemas 对齐）
+├── api/
+│   ├── types.ts        # 与后端 schemas 对齐的 TS 类型（手动同步，后续可 openapi 生成）
+│   ├── client.ts       # fetch 封装：统一 JSON/错误处理（ApiError 带 status + detail）
+│   └── datetime.ts     # naive 本地时间 <-> API 格式 / datetime-local 控件格式互转
 ├── features/
-│   ├── calendar/   # 日/周/月/年视图、时间轴网格、重叠并排布局算法、预览块渲染
-│   ├── todo/       # Todo 面板、拖拽到日历
-│   └── copilot/    # AI 侧边栏：消息流、工具调用状态、澄清表单卡片、变更确认卡片
-├── store/          # Zustand：当前视图/选中日期/侧边栏开关等 UI 状态
-└── App.tsx         # 布局壳：左侧日历区 + 右侧 Copilot 侧边栏
+│   ├── calendar/
+│   │   ├── layout.ts           # ⭐ 重叠日程并排布局算法（纯函数，配 layout.test.ts）
+│   │   ├── hooks.ts            # TanStack Query：events/categories 查询与变更
+│   │   ├── CalendarToolbar.tsx # 视图切换 / 翻页 / 今天 / 新建 / 分类筛选
+│   │   ├── TimeGridView.tsx    # 日/周时间轴网格（点击空白建日程、Todo 拖放、当前时间红线）
+│   │   ├── MonthView.tsx       # 月网格（chip 摘要，点击格子进日视图）
+│   │   ├── EventBlock.tsx      # 日程块（阶段 4 在此扩展 AI 预览态：虚线 + 确认按钮）
+│   │   ├── CategoryPicker.tsx  # 分类下拉：色点+名称，支持内联新建分类（名称+选色）
+│   │   └── EventDialog.tsx     # 新建/编辑弹窗（useState 初值 + key 重挂载初始化）
+│   ├── todo/
+│   │   ├── hooks.ts
+│   │   └── TodoPanel.tsx       # 待办列表 + 快速添加 + 拖拽源（dataTransfer 携带转化数据）
+│   └── copilot/
+│       └── CopilotPlaceholder.tsx  # 阶段 3 替换为流式对话界面
+├── store/uiStore.ts    # Zustand：视图/当前日期/弹窗/分类筛选（纯 UI 状态）
+├── App.tsx             # 布局壳：工具栏 + 日历区 + 右侧边栏（Todo + Copilot）
+└── main.tsx            # 入口：QueryClientProvider
 ```
 
-## 5. 数据模型总览（字段级设计在阶段 1 细化）
+**状态管理分工**（重要约定）：服务器数据（日程/待办/分类）**只**存在于 TanStack Query 缓存，变更后按 queryKey 前缀失效、所有视图自动刷新；纯 UI 状态（当前视图、选中日期、弹窗、筛选）**只**进 Zustand。两者不越界、不重复存储。
+
+## 5. 数据模型（阶段 1 已落地，字段级）
 
 ```mermaid
 erDiagram
     Category ||--o{ Event : "分类"
-    Event }o--o| EventSeries : "重复日程批次"
+    EventSeries ||--o{ Event : "重复日程批次"
     Conversation ||--o{ Message : "包含"
     Conversation ||--o{ PendingChange : "产生"
     PendingChange }o--o| Event : "作用于"
     PendingChange }o--o| Todo : "作用于"
 ```
 
-| 实体 | 用途 | 引入阶段 |
+| 实体 | 关键字段 | 状态 |
 |---|---|---|
-| Category | 分类与颜色标签（课程/学习/工作/生活…） | 1 |
-| Event | 日程（标题、起止时间、备注、分类） | 1 |
-| Todo | 待办（标题、DDL、优先级、预估耗时、状态） | 1 |
-| Conversation / Message | Agent 对话历史（即 LLM 的「记忆」） | 3 |
-| PendingChange | ⭐ 待确认的 AI 变更（人机协同核心） | 4 |
-| UserPreference | 用户偏好与精力模型（午休/睡眠/周末上限…） | 7 |
+| Category | name（同用户唯一）、color（#RRGGBB）——用户自建，不预置、无图标 | ✅ 阶段 1 |
+| Event | title、start_at、end_at（CHECK: end>start）、description、location、category_id、series_id、source(manual/agent) | ✅ 阶段 1 |
+| EventSeries | name、description —— 一批重复日程（如整学期课表），支持整组撤销 | ✅ 阶段 1 |
+| Todo | title、due_at、status(pending/done)、estimate_minutes、source —— 按用户反馈不设优先级/分类 | ✅ 阶段 1 |
+| Conversation / Message | Agent 对话历史（即 LLM 的「记忆」） | 阶段 3 |
+| PendingChange | ⭐ 待确认的 AI 变更（人机协同核心） | 阶段 4 |
+| UserPreference | 用户偏好与精力模型（午休/睡眠/周末上限…） | 阶段 7 |
 
-三个关键建模决策：
+所有业务表统一带：`id`（自增主键）、`user_id`（预留多用户，当前恒为 1，有索引）、`created_at` / `updated_at`。
+
+六个关键建模决策：
 
 1. **允许日程重叠**：数据库不加时间唯一约束。「冲突」只是提醒信息（阶段 5 的冲突预警），不是错误；重叠日程的并排展示由前端布局算法解决（阶段 2）。
-2. **重复日程「实例物化」**：整学期课表不存 RRULE 规则，而是每节课生成一条具体 Event，用 `series_id` 归组。理由：查询简单（按时间范围直接查）、批量撤销容易（按 series_id 整组删）、避免规则展开的边界复杂度（调课/节假日）。代价是数据量略大，学期级别（数百条）完全无压力。
+2. **重复日程「实例物化」**：整学期课表不存 RRULE 规则，而是每节课生成一条具体 Event，用 `series_id` 归组（外键 `ondelete=SET NULL`，删系列不删日程）。理由：查询简单（按时间范围直接查）、批量撤销容易（按 series_id 整组删）、避免规则展开的边界复杂度（调课/节假日）。代价是数据量略大，学期级别（数百条）完全无压力。
 3. **预留 user_id**：所有业务表带 `user_id` 字段（当前固定为 1）。单用户阶段不做登录鉴权，但避免未来接企微多用户时全表迁移。
+4. **时间统一为 naive 本地「墙上时间」**：全项目不存时区信息（`db/session.py` 的 `local_now()`）；API 收到带时区后缀的输入自动剥离（`schemas/common.py` 的 `LocalDatetime`）。理由：单用户本地应用，日程语义就是「墙上时钟几点到几点」；aware/naive 混存是 Python 日期时间的经典事故源。未来若做多时区同步（如企微），在边界处转换。
+5. **SQLite 外键必须显式开启**：SQLite 默认不执行外键约束（历史兼容包袱），必须在每个连接上执行 `PRAGMA foreign_keys=ON`，否则 `ondelete=SET NULL` 静默失效。已在 `db/session.py` 和测试夹具中统一处理。
+6. **枚举用字符串而非数据库 ENUM**：status/source 存普通字符串，合法值由 Pydantic `Literal` 在 API 边界校验。理由：SQLite 无原生枚举；加新取值无需数据库迁移；对 Agent 友好（LLM 生成的就是字符串）。
+7. **分类由用户自建，不预置**（2026-12-05 用户反馈，迁移 9107e8f54179）：种子数据不创建分类；用户在事件弹窗内通过 CategoryPicker 内联新建（名称 + 颜色，无图标字段）；Todo 精简为「标题 + DDL + 状态 + 预估耗时」，不设优先级与分类。
 
 ## 6. Agent 架构 ⭐（核心章节，阶段 3-4 实现）
 
@@ -216,13 +240,19 @@ Agent 一轮回复可能持续几秒到几十秒（含多次工具调用），�
 浏览器 → Vite dev server (5173, HMR) --/api 代理--> uvicorn --reload (8000) → SQLite 文件
 ```
 
-**Docker 模式**（交付/演示）：
+**Docker 模式**（交付/演示，阶段 2 起可用）：
 
 ```
-浏览器 → Nginx (80, 阶段2加入)
-          ├── / → 前端静态文件（多阶段构建: node build → nginx）
+浏览器 → http://localhost:8080 → Nginx（容器 80 端口）
+          ├── /    → 前端静态文件（多阶段构建: node build → nginx）
           └── /api → backend 容器 (uvicorn 8000) → volume: planner-data (SQLite)
 ```
+
+- `docker compose up -d --build` 一键起全栈；
+- 后端容器 CMD 为「先 `alembic upgrade head` 再 `exec uvicorn`」：全新部署自动建表，schema 永远与代码版本一致；
+- nginx 已预置 SSE 友好反代配置（`proxy_buffering off` + 1 小时读超时），阶段 3 的 Agent 流式对话直接复用，不会被缓冲破坏；
+- 国内网络适配：基础镜像源经 `BASE_REGISTRY` 构建参数走 `docker.1ms.run/library`（compose 中配置），PyPI/npm 分别有 `PIP_INDEX_URL`/`NPM_REGISTRY` 参数；国际环境改回官方源即可；
+- 注意：容器内 SQLite 存于 `planner-data` 卷，与本地开发库（backend/data/planner.db）是**两个独立数据库**；容器首次使用执行 `docker compose exec backend python scripts/seed.py` 灌入演示数据。
 
 ## 9. 安全与边界
 

@@ -37,11 +37,14 @@ npm run dev
 
 打开 <http://localhost:5173>，应看到「后端连通性自检 ✅」。
 
-### 3. Docker 方式运行后端（可选）
+### 3. Docker 全栈部署（前端 + 后端一键起）
 
 ```bash
 docker compose up -d --build
-curl http://localhost:8000/api/health
+# 打开 http://localhost:8080 （nginx 托管前端并把 /api 反代到后端）
+
+# 首次运行给容器灌入演示数据（容器数据库与本地开发库相互独立）：
+docker compose exec backend python scripts/seed.py
 ```
 
 ### 4. 配置 LLM 密钥（阶段 3 开始才需要）
@@ -58,6 +61,7 @@ cp .env.example .env   # 编辑 .env 填入 LLM_API_KEY
 ```bash
 cd backend && .venv/Scripts/python -m pytest         # 后端测试
 cd backend && .venv/Scripts/python -m ruff check .   # 后端 lint
+cd frontend && npm run test                          # 前端单测 (vitest：日历布局算法)
 cd frontend && npm run lint                          # 前端 lint (oxlint)
 cd frontend && npm run build                         # 前端类型检查 + 生产构建
 ```
@@ -65,8 +69,8 @@ cd frontend && npm run build                         # 前端类型检查 + 生�
 ## 开发进度
 
 - [x] **阶段 0**：项目骨架（前后端可运行、Docker 文件、架构文档）
-- [ ] 阶段 1：数据模型 + 日程/待办/分类 CRUD API
-- [ ] 阶段 2：日历核心视图 + Todo 面板 + 拖拽入日历
+- [x] **阶段 1**：数据模型 + 日程/待办/分类 CRUD API（Alembic 迁移、种子数据、22 个测试）
+- [x] **阶段 2**：日历核心视图（日/周/月）+ Todo 面板 + 拖拽入日历 + Docker 全栈
 - [ ] 阶段 3：Agent 核心（Qwen 工具调用循环 + SSE 流式聊天侧边栏）
 - [ ] 阶段 4：人机协同确认（预览块 / Diff 高亮 / 撤销）
 - [ ] 阶段 5：澄清式追问 + Todo 智能拆解 + 冲突预警

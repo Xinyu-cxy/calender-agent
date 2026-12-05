@@ -1,8 +1,14 @@
-# Docker Compose 部署编排
-# 阶段 0：仅后端；阶段 2 会加入 frontend 服务（nginx 托管静态文件 + /api 反向代理）
+# Docker Compose 部署编排：backend (FastAPI) + frontend (nginx)
+# 一键起全栈：docker compose up -d --build
+# 访问：http://localhost:8080（nginx 托管前端静态文件，并把 /api 反代到 backend）
 services:
   backend:
-    build: ./backend
+    build:
+      context: ./backend
+      args:
+        # 基础镜像走 1ms.run 加速（本机 Docker 配置的首选加速器 xuanyuan.me 已停止免费服务）。
+        # 国际网络环境可改回 docker.io/library
+        BASE_REGISTRY: docker.1ms.run/library
     container_name: planner-backend
     ports:
       - "8000:8000"
@@ -11,6 +17,18 @@ services:
         required: false # 阶段 0-2 还不需要 LLM 密钥，.env 不存在时不报错
     volumes:
       - planner-data:/app/data # SQLite 数据持久化到命名卷，容器重建不丢数据
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        BASE_REGISTRY: docker.1ms.run/library # 同 backend，见上方注释
+    container_name: planner-frontend
+    ports:
+      - "8080:80"
+    depends_on:
+      - backend
     restart: unless-stopped
 
 volumes:

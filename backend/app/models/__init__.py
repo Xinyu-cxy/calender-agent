@@ -1,6 +1,11 @@
-"""SQLAlchemy ORM 模型（数据库表结构）。
+"""SQLAlchemy ORM 模型。
 
-规划的核心实体（阶段 1 设计字段，阶段 4 加入 PendingChange）：
-Category / Event / Todo / Conversation / Message / PendingChange / UserPreference
-实体关系详见 docs/architecture.md 第 5 节。
+注意：所有模型模块都必须在这里 import——Alembic autogenerate 与
+Base.metadata.create_all 都是通过扫描 Base.metadata 发现表定义的，
+模型文件如果没被 import 过，它就"看不见"那张表，迁移会漏表。
 """
+from app.models.category import Category
+from app.models.event import Event, EventSeries
+from app.models.todo import Todo
+
+__all__ = ["Category", "Event", "EventSeries", "Todo"]

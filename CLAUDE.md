@@ -15,13 +15,16 @@ AI 智能日程与学习规划助手：日历/待办应用 + AI Copilot 侧边�
 - 测试：`.venv/Scripts/python -m pytest`
 - Lint：`.venv/Scripts/python -m ruff check .`
 - 安装依赖（新增后）：`.venv/Scripts/python -m pip install -e ".[dev]" -i https://pypi.tuna.tsinghua.edu.cn/simple`
+- 数据库迁移：改完 models/ 后 `.venv/Scripts/python -m alembic revision --autogenerate -m "描述"` 生成迁移，人工审查后 `.venv/Scripts/python -m alembic upgrade head` 应用（新克隆的库必须先 upgrade head）
+- 种子数据：`.venv/Scripts/python scripts/seed.py`（幂等；--force 强制追加）
 
 前端（在 `frontend/` 目录执行）：
 - 开发：`npm run dev`（5173 端口，`/api` 代理到 8000）
 - 构建/类型检查：`npm run build`
+- 单测：`npm run test`（vitest，覆盖日历布局算法等纯函数）
 - Lint：`npm run lint`
 
-Docker：根目录 `docker compose up -d --build`。
+Docker 全栈：根目录 `docker compose up -d --build`，访问 http://localhost:8080（nginx 托管前端 + 反代 /api）。容器数据库独立于本地开发库，演示数据：`docker compose exec backend python scripts/seed.py`。
 
 ## 架构铁律（写代码必须遵守）
 
@@ -49,10 +52,28 @@ Docker：根目录 `docker compose up -d --build`。
 4. 给出建议的 git commit 命令，由用户自己提交；
 5. 更新 `docs/development-plan.md`（状态勾选）与 `docs/architecture.md`（如有架构变化），必要时同步 README 进度列表。
 
+## 前端既定约定（阶段 2 起生效）
+
+- 时间转换一律走 `src/api/datetime.ts`（naive 本地时间约定），组件内不手拼 ISO 字符串
+- 服务器数据只经 TanStack Query hooks（`features/*/hooks.ts`）获取/变更，组件不直接 fetch；纯 UI 状态只进 `store/uiStore.ts`（Zustand）
+- 算法类纯函数独立成文件并配 vitest 单测（参照 `calendar/layout.ts`）
+- 弹窗表单用「useState 初值 + key 重挂载」初始化，不用 effect 回填（React Compiler/oxlint 会告警）
+- tsconfig 开了 verbatimModuleSyntax / erasableSyntaxOnly / noUnusedLocals：类型导入必须 `import type`，禁用 enum/参数属性，未使用变量会编译失败
+
 ## 当前进度
 
 - [x] 阶段 0：项目骨架（2026-12-05）
-- [ ] 阶段 1：数据模型 + CRUD API ← 下一步
-- [ ] 阶段 2-8：见 docs/development-plan.md
+- [x] 阶段 1：数据模型 + CRUD API + Alembic 迁移 + 种子数据（2026-12-05）
+- [x] 阶段 2：前端日历核心视图 + Todo 面板 + Docker 全栈（2026-12-05）
+- [ ] 阶段 3：Agent 核心（Qwen 工具循环 + SSE 聊天侧边栏）← 下一步
+- [ ] 阶段 4-8：见 docs/development-plan.md
 
 企微集成已决议暂缓（2026-12-05），列入未来扩展。
+
+## 数据层既定约定（阶段 1 起生效）
+
+- 时间统一 naive 本地时间：模型字段默认值用 `db.session.local_now`，API 时间字段用 `schemas.common.LocalDatetime`（自动剥离时区后缀）
+- 枚举字段（priority/status/source）存字符串，取值由 Pydantic Literal 校验，不用数据库 ENUM
+- service 层抛 `core.exceptions` 的业务异常（NotFoundError/BadRequestError/ConflictError），main.py 统一映射 HTTP 状态码；路由不写业务逻辑
+- 查询关系字段一律 selectinload 预取，禁止依赖懒加载（响应序列化时会话可能已关闭）
+- SQLite 外键依赖连接时 PRAGMA foreign_keys=ON（db/session.py 与 tests/conftest.py 都已处理），新建 engine 的地方不要漏

@@ -1,0 +1,81 @@
+/**
+ * 后端 REST API 封装：统一的 fetch、JSON 解析与错误处理。
+ * 组件一律通过 TanStack Query hooks（features 各模块的 hooks.ts）间接调用这里，
+ * 不要在组件里直接 fetch。
+ */
+import type {
+  CalendarEvent,
+  Category,
+  CategoryCreatePayload,
+  EventCreatePayload,
+  EventUpdatePayload,
+  Todo,
+  TodoCreatePayload,
+  TodoStatus,
+  TodoUpdatePayload,
+} from './types'
+
+export class ApiError extends Error {
+  readonly status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
+
+async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const res = await fetch(`/api${path}`, {
+    ...options,
+    headers: { 'Content-Type': 'application/json', ...options.headers },
+  })
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`
+    try {
+      const body = (await res.json()) as { detail?: unknown }
+      if (typeof body.detail === 'string') detail = body.detail
+    } catch {
+      // 错误响应不是 JSON 时保持默认 detail
+    }
+    throw new ApiError(res.status, detail)
+  }
+  if (res.status === 204) return undefined as T
+  return (await res.json()) as T
+}
+
+function toQuery(params: Record<string, string | number | undefined | null>): string {
+  const sp = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== null) sp.set(key, String(value))
+  }
+  const s = sp.toString()
+  return s ? `?${s}` : ''
+}
+
+export const api = {
+  categories: {
+    list: () => request<Category[]>('/categories'),
+    create: (payload: CategoryCreatePayload) =>
+      request<Category>('/categories', { method: 'POST', body: JSON.stringify(payload) }),
+  },
+  events: {
+    list: (params: { start?: string; end?: string; category_id?: number } = {}) =>
+      request<CalendarEvent[]>(`/events${toQuery(params)}`),
+    get: (id: number) => request<CalendarEvent>(`/events/${id}`),
+    create: (payload: EventCreatePayload) =>
+      request<CalendarEvent>('/events', { method: 'POST', body: JSON.stringify(payload) }),
+    update: (id: number, payload: EventUpdatePayload) =>
+      request<CalendarEvent>(`/events/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+    delete: (id: number) => request<void>(`/events/${id}`, { method: 'DELETE' }),
+  },
+  todos: {
+    list: (params: { status?: TodoStatus | 'all' } = {}) =>
+      request<Todo[]>(`/todos${toQuery(params)}`),
+    create: (payload: TodoCreatePayload) =>
+      request<Todo>('/todos', { method: 'POST', body: JSON.stringify(payload) }),
+    update: (id: number, payload: TodoUpdatePayload) =>
+      request<Todo>(`/todos/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+    delete: (id: number) => request<void>(`/todos/${id}`, { method: 'DELETE' }),
+  },
+}

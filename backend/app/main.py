@@ -1,12 +1,11 @@
-"""FastAPI 应用入口。
-
-阶段 0：仅提供健康检查接口，验证服务可运行。
-后续阶段将在这里挂载各业务路由（events / todos / categories / chat 等）。
-"""
-from fastapi import FastAPI
+"""FastAPI 应用入口：创建 app、CORS、注册路由、业务异常 -> HTTP 状态码映射。"""
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
+from app.api.routes import categories, events, todos
 from app.core.config import get_settings
+from app.core.exceptions import BadRequestError, ConflictError, NotFoundError
 
 settings = get_settings()
 
@@ -26,8 +25,31 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(categories.router)
+app.include_router(events.router)
+app.include_router(todos.router)
+
 
 @app.get("/api/health", tags=["system"])
 def health_check() -> dict:
     """健康检查：前端与容器编排用它确认后端存活。"""
     return {"status": "ok", "service": "planner-backend", "version": app.version}
+
+
+# ---- 业务异常统一映射：service 抛异常，这里转成规范的 JSON 错误响应 ----
+# Pydantic 校验失败（422）由 FastAPI 自动处理，无需在此定义
+
+
+@app.exception_handler(NotFoundError)
+async def not_found_handler(request: Request, exc: NotFoundError) -> JSONResponse:
+    return JSONResponse(status_code=404, content={"detail": exc.detail})
+
+
+@app.exception_handler(BadRequestError)
+async def bad_request_handler(request: Request, exc: BadRequestError) -> JSONResponse:
+    return JSONResponse(status_code=400, content={"detail": exc.detail})
+
+
+@app.exception_handler(ConflictError)
+async def conflict_handler(request: Request, exc: ConflictError) -> JSONResponse:
+    return JSONResponse(status_code=409, content={"detail": exc.detail})
