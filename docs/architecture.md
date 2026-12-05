@@ -1,0 +1,240 @@
+# 系统架构设计
+
+> 本文档随阶段推进持续修订。当前对应进度：**阶段 0（项目骨架）**。
+> 面向读者的双重目标：① 作为开发的架构契约；② 作为 Agent 开发的学习材料（重点章节是第 6 节）。
+
+## 1. 系统总览
+
+```
+┌──────────────────────────── 浏览器 ────────────────────────────┐
+│  React SPA（Vite 构建）                                         │
+│  ┌────────────────────────┐   ┌─────────────────────────────┐  │
+│  │ 日历 / Todo 主区域        │   │ AI Copilot 侧边栏            │  │
+│  │ (日/周/月/年视图, 预览块)  │   │ (流式对话, 澄清表单, 确认按钮) │  │
+│  └────────────────────────┘   └─────────────────────────────┘  │
+└────────────────────────────┬───────────────────────────────────┘
+                             │ HTTP REST (JSON) + SSE (流式对话)
+                             │ 开发: Vite proxy；生产: Nginx 反代（同源 /api）
+┌────────────────────────────▼───────────────────────────────────┐
+│  FastAPI 后端                                                   │
+│                                                                 │
+│  ┌──────────┐      ┌──────────────┐      ┌───────────────────┐ │
+│  │ api/ 路由 │ ───→ │ services/    │ ←─── │ agent/            │ │
+│  │ (人操作)  │      │ 业务逻辑(共用) │      │ LLM+工具+循环(AI)  │ │
+│  └──────────┘      └──────┬───────┘      └─────────┬─────────┘ │
+│                           │                        │ HTTPS      │
+│                    ┌──────▼───────┐                ▼            │
+│                    │ models/ ORM  │      通义千问 DashScope       │
+│                    └──────┬───────┘      (OpenAI 兼容接口)        │
+└───────────────────────────┼─────────────────────────────────────┘
+                     SQLAlchemy
+                     ┌──────▼───────┐
+                     │ SQLite 文件   │ （生产可换 PostgreSQL，只改连接串）
+                     └──────────────┘
+```
+
+三个关键角色分工：
+
+- **前端 SPA**：所有用户交互。日历上同时渲染「已确认日程（实线）」和「AI 提议的待确认变更（虚线预览块）」。
+- **后端 FastAPI**：数据与业务规则的**唯一**入口。人（通过 REST API）和 AI（通过 Agent 工具）最终都调用同一套 service 层——保证 AI 做的事和人做的事遵守同样规则。
+- **通义千问 LLM**：Agent 的「大脑」，只负责理解与决策，**不直接触碰数据库**。它想改数据时只能「提议」（生成待确认变更），由用户点头后后端才执行。
+
+## 2. 技术选型与理由
+
+| 层 | 选择 | 理由 |
+|---|---|---|
+| 前端框架 | React 19 + TypeScript + Vite 8 | 生态最成熟；TS 保证跨阶段重构安全；Vite 开发体验快 |
+| 日历组件 | **手写**（不用 FullCalendar 等现成库） | 核心差异化交互（虚线预览块内嵌确认按钮、Diff 高亮、Todo 拖入时间轴）高度定制，自己写时间轴网格控制力最强，代码量可控 |
+| 前端状态 | TanStack Query（服务器状态）+ Zustand（UI 状态），阶段 2 引入 | 职责分离：Query 管数据缓存/失效/重试，Zustand 管「当前视图、选中日期」这类纯 UI 状态 |
+| 后端框架 | FastAPI | 原生异步（SSE 流式必需）、Pydantic 自动校验、自动生成 OpenAPI 文档（/docs） |
+| ORM | SQLAlchemy 2.0 | Python 事实标准；声明式模型 + 完整类型提示 |
+| 数据库 | SQLite →（可选）PostgreSQL | 开发期零配置单文件；因走 SQLAlchemy，切换只需改 `DATABASE_URL` |
+| LLM | qwen-plus（主力）/ qwen-vl-plus（视觉） | 国内直连、中文强、成本低；Function Calling、流式、视觉能力齐全 |
+| LLM SDK | `openai` Python 官方包 | DashScope 提供 OpenAI 兼容接口，直接复用成熟 SDK，不引入 LangChain（见下） |
+| 部署 | Docker Compose | 一条命令起全栈；SQLite 数据用 named volume 持久化 |
+| 测试 | pytest + FastAPI TestClient | 进程内测试 HTTP 层，快且稳定 |
+
+**为什么不用 LangChain / 类似框架？** 本项目的 Agent 循环（工具调用 → 执行 → 回填 → 再决策）用 OpenAI SDK 手写约 100 行，逻辑完全透明可控。框架会隐藏我们最需要理解和定制的部分（尤其是人机协同的暂停/确认点），对学习型项目得不偿失。
+
+## 3. 后端分层架构
+
+```
+backend/
+├── pyproject.toml          # 依赖与工具配置（ruff/pytest）
+├── .env.example            # 环境变量模板（真实 .env 被 git 忽略）
+├── Dockerfile
+├── data/                   # SQLite 数据文件目录（*.db 被 git 忽略）
+├── app/
+│   ├── main.py             # FastAPI 入口：创建 app、挂中间件、注册路由
+│   ├── core/config.py      # 全局配置（pydantic-settings，env 驱动）
+│   ├── api/                # 路由层：参数校验 + 调 service + 组装响应
+│   │   └── routes/         #   events.py / todos.py / chat.py（SSE）...
+│   ├── schemas/            # Pydantic 契约：XxxCreate / XxxUpdate / XxxRead
+│   ├── services/           # 业务逻辑：排期、空闲扫描、冲突检测、统计...
+│   ├── models/             # SQLAlchemy ORM 表模型
+│   ├── db/                 # Engine / SessionLocal / Base
+│   └── agent/              # ⭐ Agent 层（阶段 3 起）
+│       ├── llm.py          #   唯一与 LLM 供应商耦合的文件
+│       ├── tools.py        #   工具定义与注册表
+│       ├── loop.py         #   Agent 循环驱动器
+│       └── prompts.py      #   系统提示词
+└── tests/
+```
+
+**两条铁律**（AI 助手与人类开发者共同遵守，见根目录 CLAUDE.md）：
+
+1. 依赖方向单向：`api → services → models/db`，禁止反向；路由层不写业务逻辑。
+2. `agent/tools.py` 里的工具实现只调用 `services`，不直接操作 ORM——**AI 与人工共用同一套业务规则**。
+
+## 4. 前端结构规划（阶段 2 建成）
+
+```
+frontend/src/
+├── api/            # 后端接口封装（fetch + TS 类型，与后端 schemas 对齐）
+├── features/
+│   ├── calendar/   # 日/周/月/年视图、时间轴网格、重叠并排布局算法、预览块渲染
+│   ├── todo/       # Todo 面板、拖拽到日历
+│   └── copilot/    # AI 侧边栏：消息流、工具调用状态、澄清表单卡片、变更确认卡片
+├── store/          # Zustand：当前视图/选中日期/侧边栏开关等 UI 状态
+└── App.tsx         # 布局壳：左侧日历区 + 右侧 Copilot 侧边栏
+```
+
+## 5. 数据模型总览（字段级设计在阶段 1 细化）
+
+```mermaid
+erDiagram
+    Category ||--o{ Event : "分类"
+    Event }o--o| EventSeries : "重复日程批次"
+    Conversation ||--o{ Message : "包含"
+    Conversation ||--o{ PendingChange : "产生"
+    PendingChange }o--o| Event : "作用于"
+    PendingChange }o--o| Todo : "作用于"
+```
+
+| 实体 | 用途 | 引入阶段 |
+|---|---|---|
+| Category | 分类与颜色标签（课程/学习/工作/生活…） | 1 |
+| Event | 日程（标题、起止时间、备注、分类） | 1 |
+| Todo | 待办（标题、DDL、优先级、预估耗时、状态） | 1 |
+| Conversation / Message | Agent 对话历史（即 LLM 的「记忆」） | 3 |
+| PendingChange | ⭐ 待确认的 AI 变更（人机协同核心） | 4 |
+| UserPreference | 用户偏好与精力模型（午休/睡眠/周末上限…） | 7 |
+
+三个关键建模决策：
+
+1. **允许日程重叠**：数据库不加时间唯一约束。「冲突」只是提醒信息（阶段 5 的冲突预警），不是错误；重叠日程的并排展示由前端布局算法解决（阶段 2）。
+2. **重复日程「实例物化」**：整学期课表不存 RRULE 规则，而是每节课生成一条具体 Event，用 `series_id` 归组。理由：查询简单（按时间范围直接查）、批量撤销容易（按 series_id 整组删）、避免规则展开的边界复杂度（调课/节假日）。代价是数据量略大，学期级别（数百条）完全无压力。
+3. **预留 user_id**：所有业务表带 `user_id` 字段（当前固定为 1）。单用户阶段不做登录鉴权，但避免未来接企微多用户时全表迁移。
+
+## 6. Agent 架构 ⭐（核心章节，阶段 3-4 实现）
+
+### 6.1 什么是 Agent（30 秒版本）
+
+**Agent = 会用工具的 LLM + 让它反复用工具的循环。**
+
+普通 LLM 调用是一问一答：给文本、还文本。而开启「Function Calling（工具调用）」后，模型除了返回文本，还可以返回一个**结构化的请求**：「我想调用工具 `query_events`，参数是 `{date: 明天}`」。我们的后端执行这个工具，把结果作为一条新消息喂回给模型；模型再决定下一步——继续调工具，还是给出最终回答。这个「模型 → 工具 → 模型 → …」的循环就是 **Agent 循环**，它让 LLM 从「只会说」变成「能查、能算、能（在受控前提下）改」。
+
+```
+用户："看看我下午有什么安排，4点帮我加个1小时的会"
+   │
+   ▼  POST /api/chat（SSE 流式）
+┌──────────────── Agent 循环（app/agent/loop.py）────────────────┐
+│ 第1轮: LLM 决定调用 query_events(start=今天12:00, end=今天24:00) │
+│        → 后端执行 → 结果: [14:00-15:30 数据结构课] → 回填给 LLM   │
+│ 第2轮: LLM 判断 16:00 空闲，调用 propose_event(16:00-17:00 会议) │
+│        → 后端只写入 PendingChange（不碰真实日历）→ 回填给 LLM     │
+│ 第3轮: LLM 产出最终文本："已生成预览：16:00-17:00 会议，           │
+│        与你 14:00 的数据结构课不冲突，请在日历上确认" → 循环结束    │
+└─────────────────────────────────────────────────────────────┘
+   │ SSE 全程流式推送：文本增量、工具调用事件、新预览通知
+   ▼
+侧边栏逐字显示回复；日历上出现 16:00-17:00 的虚线预览块 [接受] [取消]
+```
+
+### 6.2 工具设计：读随便，写必须确认
+
+| 类别 | 工具（规划） | 行为 | 阶段 |
+|---|---|---|---|
+| 只读 | `query_events` / `query_todos` | 直接执行，结果回给模型 | 3 |
+| 只读 | `scan_free_slots`（空闲扫描） | 直接执行 | 7 |
+| 只读 | `get_preferences` / `get_statistics` | 直接执行 | 7-8 |
+| **写入** | `propose_event_changes` / `propose_todo_changes` | **不直接改数据**，批量生成 PendingChange | 4 |
+| 交互 | `ask_user`（澄清提问，带选项/表单定义） | 暂停循环，等用户在 UI 上回答 | 5 |
+
+这个「读写分离」的工具设计是整个产品安全性的基石：模型无论多自信，写操作都停在预览态，由人做最终决定（Human-in-the-loop）。
+
+### 6.3 Human-in-the-loop：PendingChange 状态机
+
+```mermaid
+stateDiagram-v2
+    [*] --> pending: Agent 调用 propose_* 工具
+    pending --> accepted: 用户点「接受」(单个/全部)
+    pending --> rejected: 用户点「取消」
+    pending --> accepted: 用户「微调」后接受(先改 payload)
+    accepted --> applied: service 层真正写入 Event/Todo(同一事务)
+    applied --> [*]
+    rejected --> [*]
+```
+
+- PendingChange 记录：操作类型（create/update/delete）、目标实体、变更 payload（JSON）、来源（conversation_id，用于追溯与批量操作）、状态。
+- 前端日历把 pending 的变更渲染成**虚线半透明预览块**，块上内嵌 [接受]/[取消]；侧边栏提供 [全部接受]。
+- update 类变更展示 **Diff**（如 `16:00-17:00 → 16:30-17:30`），接受后提供 **Undo**（生成一条反向变更）。
+
+### 6.4 对话与上下文管理
+
+- LLM 本身**无记忆**，所谓「对话记忆」= 每次请求把历史消息重发一遍。Conversation/Message 表就是这个历史的持久化。
+- 每次请求的上下文构成：`系统提示词（固定）` + `历史消息（含工具调用记录）` + `本轮用户消息`。系统提示词放最前且保持稳定，利于命中服务商的上下文缓存、降低成本。
+- 系统提示词内容（prompts.py，阶段 3 起打磨）：角色设定、行为准则（写操作必须先 propose、信息不足必须 ask_user 不许猜）、当前日期时间（动态注入）、输出语言与风格。
+- 上下文长度：qwen-plus 有 128K 级别窗口，前期全量重发足够；超长会话的截断/摘要策略留到需要时再做（避免过度设计）。
+
+### 6.5 流式输出：为什么用 SSE
+
+Agent 一轮回复可能持续几秒到几十秒（含多次工具调用），必须流式推送否则体验极差。选 **SSE（Server-Sent Events）** 而非 WebSocket：
+
+- 对话是「服务端 → 客户端」的单向推送，SSE 正好匹配；
+- SSE 就是普通 HTTP 响应（`text/event-stream`），FastAPI 原生支持、Vite proxy/Nginx 直接可转、浏览器 EventSource 自带断线重连；
+- WebSocket 的双向能力这里用不上，还要额外处理连接管理。
+
+自定义事件类型（阶段 3 定义）：`message_delta`（文本增量）、`tool_call`（工具调用开始/结束，前端显示"正在查询日历…"）、`changes_proposed`（生成了新预览，日历刷新）、`ask_user`（渲染澄清表单）、`done` / `error`。
+
+## 7. LLM 接入层（通义千问）
+
+- **接入方式**：阿里云百炼 DashScope 的 OpenAI 兼容模式。`openai` SDK + `base_url="https://dashscope.aliyuncs.com/compatible-mode/v1"`。
+- **模型配置**（全部 env 驱动，改配置即换模型）：
+  - `qwen-plus`：默认主力（对话、工具调用、规划），能力/价格均衡；
+  - `qwen-max`：复杂规划可切换（更强更贵）；
+  - `qwen-vl-plus`：视觉模型，阶段 6 课表截图识别用（图片+文本混合输入）。
+- **供应商隔离**：全项目只有 `app/agent/llm.py` 出现 openai SDK；未来若换 Claude/GPT，新增适配实现 + 改 env，业务代码零改动。
+- **密钥安全**：API Key 只存在于 `backend/.env`（已 gitignore）与 Docker 环境变量；`.env.example` 提供模板。
+- **失败降级**：LLM 调用失败（网络/限流/余额）时通过 SSE `error` 事件返回友好提示；日历的手动功能（REST API）完全不依赖 LLM，AI 挂了产品仍可用。
+
+## 8. 部署架构
+
+**开发模式**（日常迭代用这个，热重载）：
+
+```
+浏览器 → Vite dev server (5173, HMR) --/api 代理--> uvicorn --reload (8000) → SQLite 文件
+```
+
+**Docker 模式**（交付/演示）：
+
+```
+浏览器 → Nginx (80, 阶段2加入)
+          ├── / → 前端静态文件（多阶段构建: node build → nginx）
+          └── /api → backend 容器 (uvicorn 8000) → volume: planner-data (SQLite)
+```
+
+## 9. 安全与边界
+
+1. **密钥不入库**：.env + .gitignore 双保险；仓库只提交 .env.example 模板。
+2. **AI 不静默写库**：PendingChange 机制（6.3 节），从架构上杜绝「AI 把日历弄乱」。
+3. **输入校验**：所有 API 入参经 Pydantic schema 校验；工具参数经 JSON Schema 校验后才执行。
+4. **提示注入防护**：日历内容/PDF 文本对模型来说是「数据」不是「指令」，系统提示词中明确约束；用户上传内容在传给 LLM 前包裹明确的数据边界标记（阶段 6-7 细化）。
+5. **CORS**：开发期仅放行 `localhost:5173`；生产同源部署无需跨域。
+6. **成本控制**：DashScope 按 token 计费；开发期用 qwen-plus、限制 max_tokens、对话历史定期清理。
+
+## 10. 未来扩展（当前不做，但设计上留了口子）
+
+- **企业微信渠道**（已决议暂缓）：Agent 核心与渠道无关；未来接入时新增 `channels/wecom` 适配层（回调 URL 验证、消息加解密、卡片回复、定时推送），复用同一套工具与 PendingChange 机制（企微里用「确认卡片」代替网页预览块）。
+- **多用户**：表结构已预留 `user_id`；届时补登录鉴权与数据隔离即可。
+- **PostgreSQL / 云端部署**：改 `DATABASE_URL` + compose 加 db 服务。

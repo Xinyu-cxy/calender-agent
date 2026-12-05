@@ -1,0 +1,2 @@
+# 统一换行符为 LF（仓库内与工作区一致），避免 Windows 上的 CRLF 警告
+* text=auto eol=lf

@@ -1,0 +1,17 @@
+# Docker Compose 部署编排
+# 阶段 0：仅后端；阶段 2 会加入 frontend 服务（nginx 托管静态文件 + /api 反向代理）
+services:
+  backend:
+    build: ./backend
+    container_name: planner-backend
+    ports:
+      - "8000:8000"
+    env_file:
+      - path: ./backend/.env
+        required: false # 阶段 0-2 还不需要 LLM 密钥，.env 不存在时不报错
+    volumes:
+      - planner-data:/app/data # SQLite 数据持久化到命名卷，容器重建不丢数据
+    restart: unless-stopped
+
+volumes:
+  planner-data:
