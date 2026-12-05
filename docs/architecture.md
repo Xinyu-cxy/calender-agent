@@ -1,6 +1,6 @@
 # 系统架构设计
 
-> 本文档随阶段推进持续修订。当前对应进度：**阶段 3（Agent 核心已上线，真实 Qwen 联调通过）**。
+> 本文档随阶段推进持续修订。当前对应进度：**阶段 4（Agent 读写全链路 + 人机协同确认已上线，真实 Qwen 联调通过）**。
 > 面向读者的双重目标：① 作为开发的架构契约；② 作为 Agent 开发的学习材料（重点章节是第 6 节）。
 
 ## 1. 系统总览
@@ -150,7 +150,7 @@ erDiagram
 6. **枚举用字符串而非数据库 ENUM**：status/source 存普通字符串，合法值由 Pydantic `Literal` 在 API 边界校验。理由：SQLite 无原生枚举；加新取值无需数据库迁移；对 Agent 友好（LLM 生成的就是字符串）。
 7. **分类由用户自建，不预置**（2026-12-05 用户反馈，迁移 9107e8f54179）：种子数据不创建分类；用户在事件弹窗内通过 CategoryPicker 内联新建（名称 + 颜色，无图标字段）；Todo 精简为「标题 + DDL + 状态 + 预估耗时」，不设优先级与分类。
 
-## 6. Agent 架构 ⭐（核心章节；阶段 3 已实现只读 Agent，阶段 4 加入写入确认）
+## 6. Agent 架构 ⭐（核心章节；阶段 3-4 已实现：只读查询 + 写入预览确认，均经真实 Qwen 联调）
 
 ### 6.1 什么是 Agent（30 秒版本）
 
@@ -187,22 +187,23 @@ erDiagram
 
 这个「读写分离」的工具设计是整个产品安全性的基石：模型无论多自信，写操作都停在预览态，由人做最终决定（Human-in-the-loop）。
 
-### 6.3 Human-in-the-loop：PendingChange 状态机
+### 6.3 Human-in-the-loop：PendingChange 状态机（阶段 4 已实现）
 
 ```mermaid
 stateDiagram-v2
-    [*] --> pending: Agent 调用 propose_* 工具
-    pending --> accepted: 用户点「接受」(单个/全部)
-    pending --> rejected: 用户点「取消」
-    pending --> accepted: 用户「微调」后接受(先改 payload)
-    accepted --> applied: service 层真正写入 Event/Todo(同一事务)
-    applied --> [*]
+    [*] --> pending: Agent 调用 propose_* 工具(校验与手动API同源)
+    pending --> accepted: 用户点「接受」(单条/批量同一事务)
+    pending --> rejected: 用户点「拒绝」
+    accepted --> undone: 用户点「撤销」(按快照逆向恢复)
     rejected --> [*]
+    undone --> [*]
 ```
 
-- PendingChange 记录：操作类型（create/update/delete）、目标实体、变更 payload（JSON）、来源（conversation_id，用于追溯与批量操作）、状态。
-- 前端日历把 pending 的变更渲染成**虚线半透明预览块**，块上内嵌 [接受]/[取消]；侧边栏提供 [全部接受]。
-- update 类变更展示 **Diff**（如 `16:00-17:00 → 16:30-17:30`），接受后提供 **Undo**（生成一条反向变更）。
+- PendingChange 记录：操作类型（create/update/delete）、目标实体、变更 payload（JSON）、来源会话（conversation_id）、状态；**撤销的数据基础**是 accept 时写入的 before_snapshot（update/delete 的目标原值）或 applied_entity_id（create 的新实体 id）。
+- 前端日历把 pending 的 create/update 渲染成**虚线半透明预览块**（浮层，不参与重叠布局），块上内嵌 [✓]/[✗]；delete 在原日程块上加红虚线标记；侧边栏变更卡片提供字段级 **Diff**（如 `16:00–17:00 → 16:30–17:30`）、[全部接受] 与已应用变更的 **[撤销]**。
+- 批量接受是**同一事务**：任何一条失败（如目标已被手动删除）则整批回滚，日历不会出现"接受了一半"的中间态。
+- 双保险设计：提示词明令「绝不声称已完成」（第一道），工具层根本没有直接写入能力、只能生成 pending（第二道）。
+- **自动模式**（2026-12-05 用户要求增补，默认关闭）：`ChatRequest.auto_mode=true` 时，Agent 循环在 propose 成功后立即接受本批变更（复用 accept_all 的同一事务），SSE 发 `changes_applied`（替代 `changes_proposed`），并在喂回模型的工具结果里加 `auto_applied` 标记——模型据此把措辞从「请确认」改为「已完成、可撤销」。关键设计：**自动模式不绕过 PendingChange**，变更记录、审计与撤销通道完整保留，只是把「人点接受」换成「系统接受」；两种工作模式（确认/自动）注入系统提示词，措辞规范各不相同。
 
 ### 6.4 对话与上下文管理
 

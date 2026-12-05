@@ -664,6 +664,38 @@ button {
   font-size: 0.95rem;
 }
 
+.copilot-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.auto-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.auto-toggle input {
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+
+.auto-toggle--on {
+  color: #b45309;
+  border-color: #f59e0b;
+  background: #fffbeb;
+  font-weight: 600;
+}
+
 .btn--mini {
   padding: 3px 10px;
   font-size: 0.75rem;
@@ -870,6 +902,217 @@ button {
 
 .dialog-footer .spacer {
   flex: 1;
+}
+
+/* ============================================================
+   待确认变更（阶段 4）：侧边栏卡片 + 日历虚线预览块
+   ============================================================ */
+.change-cards {
+  flex-shrink: 0;
+  max-height: 34%;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.change-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.change-head h2 {
+  font-size: 0.85rem;
+  color: #b45309;
+}
+
+.change-card {
+  background: var(--surface);
+  border: 1px dashed #f59e0b;
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  font-size: 0.8rem;
+}
+
+.change-card--delete {
+  border-color: var(--danger);
+}
+
+.change-title {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.diff-line {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  color: var(--text-secondary);
+  margin-top: 2px;
+  flex-wrap: wrap;
+}
+
+.diff-label {
+  color: var(--text-muted);
+  font-size: 0.72rem;
+}
+
+.diff-before {
+  text-decoration: line-through;
+  color: var(--text-muted);
+}
+
+.diff-arrow {
+  color: var(--text-muted);
+}
+
+.diff-after {
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.change-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+  justify-content: flex-end;
+}
+
+.btn--accept {
+  background: #16a34a;
+  border-color: #16a34a;
+  color: #fff;
+}
+
+.btn--accept:hover {
+  background: #15803d;
+}
+
+.btn--reject {
+  color: var(--danger);
+}
+
+.change-recent {
+  margin-top: 4px;
+}
+
+.change-recent h3 {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+
+.change-recent-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  padding: 2px 0;
+}
+
+/* 日历上的虚线预览块（create/update 的浮层，不参与重叠布局） */
+.pending-block {
+  position: absolute;
+  left: 3px;
+  right: 3px;
+  z-index: 6;
+  border: 2px dashed var(--primary);
+  background: color-mix(in srgb, var(--primary) 8%, white);
+  border-radius: var(--radius-sm);
+  padding: 2px 6px;
+  overflow: hidden;
+  cursor: default;
+  box-shadow: var(--shadow);
+}
+
+.pending-block-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pending-block-title {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 1;
+}
+
+.pending-block-diff {
+  font-size: 0.68rem;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pending-actions {
+  display: inline-flex;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.pending-actions--float {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+}
+
+.pending-btn {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  cursor: pointer;
+  font-size: 0.7rem;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
+.pending-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.pending-btn--ok {
+  color: #16a34a;
+  border-color: #16a34a;
+}
+
+.pending-btn--ok:hover:not(:disabled) {
+  background: #16a34a;
+  color: #fff;
+}
+
+.pending-btn--no {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.pending-btn--no:hover:not(:disabled) {
+  background: var(--danger);
+  color: #fff;
+}
+
+/* 待删除的日程块：红色虚线描边 + 标题划线 */
+.event-block--pending-delete {
+  outline: 2px dashed var(--danger);
+  outline-offset: -2px;
+  opacity: 0.8;
+}
+
+.event-block--pending-delete .event-block-title {
+  text-decoration: line-through;
 }
 
 /* ============================================================

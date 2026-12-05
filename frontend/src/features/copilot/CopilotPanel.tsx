@@ -7,13 +7,15 @@
  *   流式追加不符合「请求-响应缓存」模型，且会话数据只有本组件消费。
  */
 import { useEffect, useRef, useState } from 'react'
-import type { FormEvent, KeyboardEvent } from 'react'
+import type { ChangeEvent, FormEvent, KeyboardEvent } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import { streamChat } from './api'
 import type { ChatItem } from './history'
 import { TOOL_LABELS, historyToItems } from './history'
 
 const CONV_KEY = 'planner.conversationId'
+const AUTO_MODE_KEY = 'planner.autoMode'
 
 function loadConvId(): number | null {
   const raw = localStorage.getItem(CONV_KEY)
@@ -23,23 +25,26 @@ function loadConvId(): number | null {
 }
 
 export function CopilotPanel() {
+  const queryClient = useQueryClient()
   const [conversationId, setConversationId] = useState<number | null>(loadConvId)
   const [items, setItems] = useState<ChatItem[]>([])
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
+  // 自动模式：AI 提议的变更由系统立即接受（仍走 PendingChange，可撤销）。
+  // 默认关闭，选择持久化到 localStorage
+  const [autoMode, setAutoMode] = useState<boolean>(() => localStorage.getItem(AUTO_MODE_KEY) === '1')
   const listRef = useRef<HTMLDivElement>(null)
   // 标记「会话 id 来自正在进行的流」：此时消息已在本地 state 里，跳过历史加载，
   // 否则会用中途的数据库转录覆盖正在流式渲染的画面
   const liveConvRef = useRef(false)
 
-  // 会话切换时加载历史（刷新页面恢复上次会话）
+  // 会话切换时加载历史（刷新页面恢复上次会话）。
+  // 注意不在 effect 里同步 setState（React 反模式，会级联渲染）：
+  // 「新对话」的清空在 handleNewConversation 事件里做，这里只负责异步加载。
   useEffect(() => {
-    if (conversationId === null) {
-      setItems([])
-      return
-    }
+    if (conversationId === null) return
     if (liveConvRef.current) {
-      liveConvRef.current = false
+      liveConvRef.current = false // 会话 id 来自正在进行的流：消息已在本地，跳过历史加载
       return
     }
     let cancelled = false
@@ -50,8 +55,9 @@ export function CopilotPanel() {
       })
       .catch(() => {
         if (cancelled) return
-        // 会话已不存在：清掉本地记录，回到新对话状态
+        // 会话已不存在：清掉本地记录，回到新对话状态（异步回调里 setState 是安全的）
         localStorage.removeItem(CONV_KEY)
+        setItems([])
         setConversationId(null)
       })
     return () => {
@@ -80,6 +86,12 @@ export function CopilotPanel() {
     setItems([])
   }
 
+  function handleAutoToggle(e: ChangeEvent<HTMLInputElement>) {
+    const on = e.target.checked
+    setAutoMode(on)
+    localStorage.setItem(AUTO_MODE_KEY, on ? '1' : '0')
+  }
+
   async function handleSend(e?: FormEvent) {
     e?.preventDefault()
     const text = input.trim()
@@ -89,7 +101,7 @@ export function CopilotPanel() {
     setItems((prev) => [...prev, { kind: 'user', text }])
 
     try {
-      await streamChat({ conversation_id: conversationId, message: text }, (ev) => {
+      await streamChat({ conversation_id: conversationId, message: text, auto_mode: autoMode }, (ev) => {
         const data = ev.data as Record<string, unknown>
         switch (ev.event) {
           case 'conversation':
@@ -136,6 +148,27 @@ export function CopilotPanel() {
             })
             break
           }
+          case 'changes_proposed':
+            // Agent 生成了新的变更提议：立即刷新变更卡片与日历预览块
+            void queryClient.invalidateQueries({ queryKey: ['changes'] })
+            break
+          case 'changes_applied': {
+            // 自动模式：变更已被系统直接应用——刷新三处数据源，并在聊天流里提示可撤销
+            void queryClient.invalidateQueries({ queryKey: ['changes'] })
+            void queryClient.invalidateQueries({ queryKey: ['events'] })
+            void queryClient.invalidateQueries({ queryKey: ['todos'] })
+            const count = Number(data.count ?? 0)
+            setItems((prev) => [
+              ...prev,
+              {
+                kind: 'tool',
+                name: 'auto_apply',
+                status: 'end',
+                summary: `${count} 条变更已生效（可在变更卡片撤销）`,
+              },
+            ])
+            break
+          }
           case 'error':
             setItems((prev) => [
               ...prev,
@@ -171,9 +204,18 @@ export function CopilotPanel() {
     <section className="copilot-panel">
       <header className="copilot-head">
         <h2>🤖 AI Copilot</h2>
-        <button type="button" className="btn btn--mini" onClick={handleNewConversation} disabled={busy}>
-          新对话
-        </button>
+        <div className="copilot-head-actions">
+          <label
+            className={autoMode ? 'auto-toggle auto-toggle--on' : 'auto-toggle'}
+            title="自动模式：AI 提议的变更直接生效，无需手动确认（仍可在变更卡片中撤销）"
+          >
+            <input type="checkbox" checked={autoMode} onChange={handleAutoToggle} disabled={busy} />
+            自动
+          </label>
+          <button type="button" className="btn btn--mini" onClick={handleNewConversation} disabled={busy}>
+            新对话
+          </button>
+        </div>
       </header>
 
       <div className="copilot-messages" ref={listRef}>

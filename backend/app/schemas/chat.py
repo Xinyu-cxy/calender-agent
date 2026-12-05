@@ -8,6 +8,10 @@ from pydantic import BaseModel, ConfigDict, Field
 class ChatRequest(BaseModel):
     conversation_id: int | None = None  # 为空 = 新建会话
     message: str = Field(min_length=1, max_length=4000)
+    # 自动模式：propose_* 生成的变更由系统立即接受，无需用户手动确认。
+    # 注意：仍然走 PendingChange 通道（变更记录保留、可撤销），只是把"人点接受"
+    # 换成"系统自动接受"。默认关闭（确认模式）。
+    auto_mode: bool = False
 
 
 class ConversationRead(BaseModel):

@@ -12,10 +12,13 @@ export type ChatItem =
   | { kind: 'tool'; name: string; status: 'start' | 'end'; summary?: string }
   | { kind: 'error'; text: string }
 
-/** 工具名 -> 用户可读文案（新工具上线时在这里补） */
+/** 工具名 -> 用户可读文案（新工具上线时在这里补；auto_apply 为自动模式的虚拟条目） */
 export const TOOL_LABELS: Record<string, string> = {
   query_events: '查询日程',
   query_todos: '查询待办',
+  propose_event_changes: '提议日程变更',
+  propose_todo_changes: '提议待办变更',
+  auto_apply: '自动应用',
 }
 
 /** 工具结果 JSON -> 一行摘要（与后端 loop._summarize 同口径） */

@@ -7,6 +7,7 @@ Base.metadata.create_all 都是通过扫描 Base.metadata 发现表定义的，
 from app.models.category import Category
 from app.models.conversation import Conversation, Message
 from app.models.event import Event, EventSeries
+from app.models.pending_change import PendingChange
 from app.models.todo import Todo
 
-__all__ = ["Category", "Conversation", "Event", "EventSeries", "Message", "Todo"]
+__all__ = ["Category", "Conversation", "Event", "EventSeries", "Message", "PendingChange", "Todo"]

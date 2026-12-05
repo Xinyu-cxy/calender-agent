@@ -12,6 +12,7 @@
 | 2026-12-05 | 日历组件手写，不用 FullCalendar | 虚线预览块/Diff 高亮/内嵌确认按钮等 AI 交互高度定制 |
 | 2026-12-05 | 不引入 LangChain，手写 Agent 循环 | 逻辑透明可控，利于学习 Agent 机制 |
 | 2026-12-05 | 用户首轮反馈调整（迁移 9107e8f54179） | Todo 去掉优先级/分类；Category 去掉 icon、不预置；事件弹窗内联新建分类（名称+颜色）；工具栏移除分类筛选；日程块/月视图 chip 去掉左侧色条 |
+| 2026-12-05 | 增加自动模式（用户要求，阶段 4 增量） | ChatRequest.auto_mode=true 时 AI 变更无需手动确认、由系统立即接受；**仍走 PendingChange 通道**（审计+撤销保留）；开关在 Copilot 面板、localStorage 持久化、默认关闭 |
 
 ## 每阶段协作方式（固定约定）
 
@@ -100,21 +101,27 @@
   - [x] LLM 挂掉时前端收到友好错误提示（error 事件），日历手动功能不受影响（REST 与 LLM 完全解耦）
 - **知识点**：⭐ Function Calling 报文结构、Agent 循环的本质、流式 tool_calls 碎片拼接、系统提示词工程、SSE 协议、上下文=重发历史、假 LLM 测试法
 
-### ⬜ 阶段 4：人机协同确认（Human-in-the-loop）⭐ ← 下一步
+### ✅ 阶段 4：人机协同确认（Human-in-the-loop）⭐（2026-12-05 完成）
 
 - **目标**：AI 写操作全链路：提议 → 预览 → 确认 → 落库 → 撤销。
 - **交付物**：
-  - `models/`：PendingChange（状态机 pending/accepted/rejected，payload JSON）
-  - 写入类工具 `propose_event_changes` / `propose_todo_changes`
-  - `api/routes/changes.py`：列出/接受/拒绝/批量接受
-  - 前端：日历虚线预览块（内嵌 接受/取消）、侧边栏变更卡片（[全部接受]/[取消]）、update 类变更 Diff 展示（16:00 → 16:30）、接受后 Undo 入口
+  - `models/pending_change.py`：PendingChange（状态机 pending/accepted/rejected/undone；payload + before_snapshot + applied_entity_id 构成撤销的数据基础；迁移 b1893a72d501）
+  - `services/changes.py`：提议（逐条校验、坏条目不连坐）、接受（before_snapshot 落档）、拒绝、撤销（三种 operation 的逆向恢复）、批量接受（**同一事务**，一条失败整批回滚）
+  - 写入类工具 `propose_event_changes` / `propose_todo_changes`（只生成预览，校验与手动 API 同源 EventCreate/TodoCreate；execute_tool 增加 context 传会话 id）
+  - 系统提示词升级：写入必走 propose、改删必先查 id、绝不声称"已完成"
+  - SSE 新增 `changes_proposed` 事件：提议生成后前端立即刷新预览
+  - `api/routes/changes.py`：list / accept / reject / accept-all / undo
+  - 前端：侧边栏变更卡片（Diff 行 `16:00–17:00 → 16:30–17:30` + 全部接受 + 最近已应用[撤销]）、日历虚线预览块（内嵌 ✓/✗，不参与重叠布局）、待删除日程红虚线标记、format.ts 纯函数（11 个单测）
+  - **自动模式**（用户追加）：`ChatRequest.auto_mode`；循环在 propose 后立即接受本批变更（复用 accept_all 同一事务），SSE 发 `changes_applied`，工具结果加 `auto_applied` 标记喂回模型（措辞从"请确认"变"已完成"）；系统提示词注入两种工作模式；前端 Copilot「自动」开关（localStorage 持久化，默认关闭）
 - **验收标准**：
-  - [ ] 「下午4点帮我加个1小时的会」→ 日历出现虚线预览 → 接受后变实线日程 → 拒绝则无痕
-  - [ ] 「把4点的会推迟半小时」→ 卡片展示 Diff → 接受生效 → 可 Undo
-  - [ ] 批量提议（多条变更）支持全部接受/逐条处理
-- **知识点**：⭐ HITL 设计模式、状态机建模、事务边界、乐观 UI
+  - [x] 「明天下午4点加个1小时的会」→ **真实 Qwen 实测**：propose → changes_proposed → pending 预览 → accept → 事件落库（source=agent）→ undo → 无痕；模型回复明确说"这只是预览，需确认"
+  - [x] update 类变更 Diff（entity_snapshot=before / payload=after，卡片与预览块展示；测试覆盖 16:00→16:30 时间平移与撤销恢复）
+  - [x] 批量：accept-all 同一事务（混入坏变更整批回滚，有专门测试）；卡片支持逐条接受/拒绝
+  - [x] 自动模式：auto_mode=true 时提议直接生效（真实 Qwen 实测：changes_applied、回复"已为你创建日程…可撤销"）、undo 可回滚；不传字段默认确认模式（向后兼容）
+  - [x] 后端 47 测试 / 前端 25 测试 / lint 全绿
+- **知识点**：⭐ HITL 设计模式（提议与执行分离）、状态机建模、事务边界与原子批量、撤销的快照法、提示词约束+工具能力双保险
 
-### ⬜ 阶段 5：澄清追问 + Todo 智能拆解 + 冲突预警
+### ⬜ 阶段 5：澄清追问 + Todo 智能拆解 + 冲突预警 ← 下一步
 
 - **目标**：让 Agent「不瞎猜」：信息不足会追问，输入杂乱会拆解，时间冲突会提醒。
 - **交付物**：

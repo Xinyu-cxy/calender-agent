@@ -11,6 +11,8 @@ import type { SSEEvent } from './sse'
 export interface ChatStreamPayload {
   conversation_id: number | null
   message: string
+  /** 自动模式：AI 提议的变更由系统立即接受（仍可撤销），默认 false（确认模式） */
+  auto_mode: boolean
 }
 
 export async function streamChat(

@@ -11,10 +11,14 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent } from 'react'
 import { addMinutes, endOfDay, format, isToday, startOfDay } from 'date-fns'
 import { apiToLocal, toInputValue } from '../../api/datetime'
+import type { PendingChangeDTO } from '../../api/types'
+import { useChanges } from '../changes/hooks'
+import { ghostRange } from '../changes/format'
 import { useUiStore } from '../../store/uiStore'
 import { useEventsInRange } from './hooks'
 import { layoutDayEvents } from './layout'
 import { EventBlock } from './EventBlock'
+import { PendingChangeBlock } from './PendingChangeBlock'
 
 export const HOUR_PX = 56
 const SNAP_MINUTES = 30
@@ -53,6 +57,20 @@ export function TimeGridView({ days }: Props) {
       }),
     [days, allEvents],
   )
+
+  // 待确认的 AI 变更（阶段 4）：create/update 渲染虚线预览块，delete 标记原日程块
+  const { data: changes = [] } = useChanges()
+  const pendingEventChanges = useMemo(
+    () => changes.filter((c) => c.status === 'pending' && c.entity_type === 'event'),
+    [changes],
+  )
+  const pendingDeleteByEntityId = useMemo(() => {
+    const map = new Map<number, PendingChangeDTO>()
+    for (const c of pendingEventChanges) {
+      if (c.operation === 'delete' && c.entity_id != null) map.set(c.entity_id, c)
+    }
+    return map
+  }, [pendingEventChanges])
 
   // 当前时间红线：每分钟触发一次重渲染
   const [now, setNow] = useState(() => new Date())
@@ -146,8 +164,22 @@ export function TimeGridView({ days }: Props) {
               onDragOver={(e) => e.preventDefault()}
             >
               {positions.map((p) => (
-                <EventBlock key={p.event.id} position={p} onClick={() => openEditDialog(p.event.id)} />
+                <EventBlock
+                  key={p.event.id}
+                  position={p}
+                  onClick={() => openEditDialog(p.event.id)}
+                  pendingDelete={pendingDeleteByEntityId.get(p.event.id)}
+                />
               ))}
+              {pendingEventChanges.map((c) => {
+                // create/update 画虚线预览块（delete 已在原块上标记）；只画与当天相交的
+                if (c.operation === 'delete') return null
+                const r = ghostRange(c)
+                if (!r) return null
+                const ds = startOfDay(day)
+                if (r.start >= endOfDay(day) || r.end <= ds) return null
+                return <PendingChangeBlock key={`pending-${c.id}`} change={c} dayStart={ds} />
+              })}
               {isToday(day) && <div className="now-line" style={{ top: `${nowPct}%` }} />}
             </div>
           ))}

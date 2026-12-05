@@ -24,7 +24,7 @@ router = APIRouter(prefix="/api", tags=["chat"])
 def chat(payload: ChatRequest):
     # agent_stream 内部自管数据库会话（流式响应生命周期与 Depends 会话不同步）
     return StreamingResponse(
-        agent_stream(payload.conversation_id, payload.message),
+        agent_stream(payload.conversation_id, payload.message, auto_mode=payload.auto_mode),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

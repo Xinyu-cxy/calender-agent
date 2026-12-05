@@ -73,8 +73,17 @@ Docker 全栈：根目录 `docker compose up -d --build`，访问 http://localho
 - [x] 阶段 1：数据模型 + CRUD API + Alembic 迁移 + 种子数据（2026-12-05）
 - [x] 阶段 2：前端日历核心视图 + Todo 面板 + Docker 全栈（2026-12-05）
 - [x] 阶段 3：Agent 核心——Qwen 工具循环 + SSE 聊天侧边栏，真实联调通过（2026-12-05）
-- [ ] 阶段 4：人机协同确认（PendingChange 预览/Diff/撤销）← 下一步
-- [ ] 阶段 5-8：见 docs/development-plan.md
+- [x] 阶段 4：人机协同确认——PendingChange 状态机 + propose 工具 + 预览块/Diff/批量事务/撤销，真实联调通过（2026-12-05）
+- [ ] 阶段 5：澄清追问 + Todo 智能拆解 + 冲突预警 ← 下一步
+- [ ] 阶段 6-8：见 docs/development-plan.md
+
+## 变更（PendingChange）约定（阶段 4 起生效）
+
+- 状态机：pending → accepted/rejected；accepted → undone（撤销）。任何写入 Agent 数据的代码都必须走 services/changes.py
+- 提议校验与手动 API 同源（EventCreate/TodoCreate），AI 无特权；accept 前重新校验（防提议后数据漂移）
+- accept_all 是同一事务：一条失败整批回滚；新加变更类型时保持这个边界
+- 前端确认入口有两处（日历预览块 ✓/✗、侧边栏变更卡片），共用 features/changes/hooks.ts 的 mutations，成功后同时失效 changes/events/todos 三类缓存
+- 自动模式（ChatRequest.auto_mode，前端 Copilot「自动」开关，默认关）：propose 后由系统立即接受，但**必须仍走 PendingChange 通道**（保审计与撤销）；未来新增任何写入能力都不得提供绕过 PendingChange 的直写选项
 
 企微集成已决议暂缓（2026-12-05），列入未来扩展。
 

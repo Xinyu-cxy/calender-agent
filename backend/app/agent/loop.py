@@ -24,6 +24,7 @@ from openai import OpenAIError
 
 from app.agent import llm, prompts, tools
 from app.db.session import SessionLocal
+from app.services import changes as changes_service
 from app.services import chat as chat_service
 
 MAX_TOOL_ROUNDS = 8  # 单轮对话最多允许的工具调用轮数
@@ -58,18 +59,54 @@ def _summarize(tool_name: str, result_json: str) -> str:
         return f"查到 {data.get('count', 0)} 条日程"
     if tool_name == "query_todos":
         return f"查到 {data.get('count', 0)} 条待办"
+    if tool_name.startswith("propose_"):
+        if data.get("auto_applied"):
+            return f"已自动应用 {data.get('proposed', 0)} 条变更（可撤销）"
+        if data.get("auto_apply_error"):
+            return str(data["auto_apply_error"])
+        proposed = data.get("proposed", 0)
+        errors = len(data.get("errors") or [])
+        summary = f"生成 {proposed} 条变更提议"
+        if errors:
+            summary += f"（{errors} 条失败）"
+        return summary + "，待用户确认"
     return "执行完成"
 
 
-def agent_stream(conversation_id: int | None, user_text: str) -> Iterator[str]:
+def _auto_apply(db, change_ids: list[int], result_json: str) -> tuple[str, bool]:
+    """自动模式：立即接受刚提议的变更（同一事务，失败整批回滚）。
+
+    返回 (更新后的结果 JSON, 是否成功)。成功时给结果加 auto_applied 标记——
+    这份结果会喂回模型，模型据此把措辞从「请确认」改为「已完成」。
+    """
+    obj = json.loads(result_json)
+    try:
+        changes_service.accept_all(db, ids=change_ids)
+    except Exception as exc:
+        detail = getattr(exc, "detail", str(exc))
+        obj["auto_apply_error"] = f"自动应用失败：{detail}"
+        return json.dumps(obj, ensure_ascii=False), False
+    obj["auto_applied"] = True
+    return json.dumps(obj, ensure_ascii=False), True
+
+
+def agent_stream(
+    conversation_id: int | None, user_text: str, auto_mode: bool = False
+) -> Iterator[str]:
     """执行一轮 Agent 对话，流式产出 SSE 事件。
 
+    auto_mode=False（默认，确认模式）：propose_* 只生成待确认预览（changes_proposed）；
+    auto_mode=True（自动模式）：提议后立即由系统接受（changes_applied），
+    变更记录仍保留、可撤销——自动模式只是把「人点接受」换成「系统接受」。
+
     事件类型（前端 CopilotPanel 消费）：
-    - conversation:   {conversation_id}          会话已就绪（新建时前端保存 id）
-    - message_delta:  {text}                     助手回复文本增量（逐字渲染）
-    - tool_call:      {status, tool, call_id, summary?}  工具调用开始/结束
-    - error:          {message}                  可展示给用户的错误
-    - done:           {conversation_id}          本轮正常结束
+    - conversation:     {conversation_id}        会话已就绪（新建时前端保存 id）
+    - message_delta:    {text}                   助手回复文本增量（逐字渲染）
+    - tool_call:        {status, tool, call_id, summary?}  工具调用开始/结束
+    - changes_proposed: {change_ids, count}      生成了待确认变更（确认模式）
+    - changes_applied:  {change_ids, count}      变更已自动应用（自动模式）
+    - error:            {message}                可展示给用户的错误
+    - done:             {conversation_id}        本轮正常结束
     """
     db = session_factory()
     try:
@@ -82,8 +119,10 @@ def agent_stream(conversation_id: int | None, user_text: str) -> Iterator[str]:
         yield _sse("conversation", {"conversation_id": conv.id})
         chat_service.add_message(db, conv.id, "user", content=user_text)
 
-        # 2) 组装上下文：系统提示词 + 完整历史转录（LLM 的"记忆"=重发历史）
-        messages: list[dict] = [{"role": "system", "content": prompts.build_system_prompt()}]
+        # 2) 组装上下文：系统提示词（含工作模式）+ 完整历史转录（LLM 的"记忆"=重发历史）
+        messages: list[dict] = [
+            {"role": "system", "content": prompts.build_system_prompt(auto_mode=auto_mode)}
+        ]
         messages += chat_service.to_llm_messages(chat_service.list_messages(db, conv.id))
 
         # 3) 取 LLM 客户端（未配置 Key 时给出可操作的指引）
@@ -158,7 +197,30 @@ def agent_stream(conversation_id: int | None, user_text: str) -> Iterator[str]:
                     "tool_call",
                     {"status": "start", "tool": call["name"], "call_id": call["id"]},
                 )
-                result = tools.execute_tool(db, call["name"], call["arguments"])
+                result = tools.execute_tool(
+                    db, call["name"], call["arguments"], context={"conversation_id": conv.id}
+                )
+                # 写入类提议：确认模式发 changes_proposed（等用户点接受）；
+                # 自动模式立即接受（同一事务）并发 changes_applied，
+                # 同时把 auto_applied 标记进结果——喂回模型后它会改口「已完成」
+                if call["name"].startswith("propose_"):
+                    try:
+                        proposed = json.loads(result).get("change_ids") or []
+                    except json.JSONDecodeError:
+                        proposed = []
+                    if proposed:
+                        if auto_mode:
+                            result, applied_ok = _auto_apply(db, proposed, result)
+                            if applied_ok:
+                                yield _sse(
+                                    "changes_applied",
+                                    {"change_ids": proposed, "count": len(proposed)},
+                                )
+                        else:
+                            yield _sse(
+                                "changes_proposed",
+                                {"change_ids": proposed, "count": len(proposed)},
+                            )
                 yield _sse(
                     "tool_call",
                     {

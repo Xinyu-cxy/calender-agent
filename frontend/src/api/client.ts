@@ -7,10 +7,12 @@ import type {
   CalendarEvent,
   Category,
   CategoryCreatePayload,
+  ChangeStatus,
   ChatMessageDTO,
   ConversationSummary,
   EventCreatePayload,
   EventUpdatePayload,
+  PendingChangeDTO,
   Todo,
   TodoCreatePayload,
   TodoStatus,
@@ -85,5 +87,17 @@ export const api = {
     conversations: () => request<ConversationSummary[]>('/conversations'),
     messages: (conversationId: number) =>
       request<ChatMessageDTO[]>(`/conversations/${conversationId}/messages`),
+  },
+  changes: {
+    list: (status: ChangeStatus | 'all' = 'all') =>
+      request<PendingChangeDTO[]>(`/changes${toQuery({ status })}`),
+    accept: (id: number) => request<PendingChangeDTO>(`/changes/${id}/accept`, { method: 'POST' }),
+    reject: (id: number) => request<PendingChangeDTO>(`/changes/${id}/reject`, { method: 'POST' }),
+    acceptAll: (ids?: number[]) =>
+      request<PendingChangeDTO[]>('/changes/accept-all', {
+        method: 'POST',
+        body: JSON.stringify({ ids: ids ?? null }),
+      }),
+    undo: (id: number) => request<PendingChangeDTO>(`/changes/${id}/undo`, { method: 'POST' }),
   },
 }

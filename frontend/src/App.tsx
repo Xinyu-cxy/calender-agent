@@ -14,6 +14,7 @@ import { CalendarToolbar } from './features/calendar/CalendarToolbar'
 import { EventDialog } from './features/calendar/EventDialog'
 import { MonthView } from './features/calendar/MonthView'
 import { TimeGridView } from './features/calendar/TimeGridView'
+import { ChangeCards } from './features/changes/ChangeCards'
 import { CopilotPanel } from './features/copilot/CopilotPanel'
 import { TodoPanel } from './features/todo/TodoPanel'
 import { useUiStore } from './store/uiStore'
@@ -40,6 +41,7 @@ function App() {
         <main className="calendar-area">{view === 'month' ? <MonthView /> : <TimeGridView days={days} />}</main>
         <aside className="sidebar">
           <TodoPanel />
+          <ChangeCards />
           <CopilotPanel />
         </aside>
       </div>

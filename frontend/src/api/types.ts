@@ -84,3 +84,39 @@ export interface ChatMessageDTO {
   tool_name: string | null
   created_at: string
 }
+
+/** 待确认变更（Human-in-the-loop，阶段 4） */
+export type ChangeEntityType = 'event' | 'todo'
+export type ChangeOperation = 'create' | 'update' | 'delete'
+export type ChangeStatus = 'pending' | 'accepted' | 'rejected' | 'undone'
+
+/** payload / entity_snapshot 的宽松字段集合（event 与 todo 字段混合，各取所需） */
+export interface ChangePayload {
+  id?: number
+  title?: string
+  description?: string
+  location?: string
+  start_at?: string
+  end_at?: string
+  category_id?: number | null
+  category?: { id: number; name: string; color: string } | null
+  due_at?: string | null
+  estimate_minutes?: number | null
+  status?: string
+  source?: string
+}
+
+export interface PendingChangeDTO {
+  id: number
+  entity_type: ChangeEntityType
+  operation: ChangeOperation
+  entity_id: number | null
+  /** create=完整字段 / update=变更字段 / delete={} */
+  payload: ChangePayload
+  /** update/delete 时目标实体的当前状态（Diff 的 before 侧），create 为 null */
+  entity_snapshot: ChangePayload | null
+  status: ChangeStatus
+  conversation_id: number | null
+  created_at: string
+  resolved_at: string | null
+}
