@@ -7,6 +7,8 @@ import type {
   CalendarEvent,
   Category,
   CategoryCreatePayload,
+  ChatMessageDTO,
+  ConversationSummary,
   EventCreatePayload,
   EventUpdatePayload,
   Todo,
@@ -77,5 +79,11 @@ export const api = {
     update: (id: number, payload: TodoUpdatePayload) =>
       request<Todo>(`/todos/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
     delete: (id: number) => request<void>(`/todos/${id}`, { method: 'DELETE' }),
+  },
+  chat: {
+    // 注意：POST /api/chat 是 SSE 流式接口，不走这里——见 features/copilot/api.ts
+    conversations: () => request<ConversationSummary[]>('/conversations'),
+    messages: (conversationId: number) =>
+      request<ChatMessageDTO[]>(`/conversations/${conversationId}/messages`),
   },
 }

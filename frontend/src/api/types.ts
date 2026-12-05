@@ -66,3 +66,21 @@ export interface TodoCreatePayload {
 }
 
 export type TodoUpdatePayload = Partial<TodoCreatePayload> & { status?: TodoStatus }
+
+/** 会话摘要（GET /api/conversations） */
+export interface ConversationSummary {
+  id: number
+  title: string
+  created_at: string
+  updated_at: string
+}
+
+/** 对话转录消息（GET /api/conversations/{id}/messages） */
+export interface ChatMessageDTO {
+  id: number
+  role: 'user' | 'assistant' | 'tool'
+  content: string
+  tool_calls_json: string | null
+  tool_name: string | null
+  created_at: string
+}

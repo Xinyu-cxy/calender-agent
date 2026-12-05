@@ -47,7 +47,7 @@ docker compose up -d --build
 docker compose exec backend python scripts/seed.py
 ```
 
-### 4. 配置 LLM 密钥（阶段 3 开始才需要）
+### 4. 配置 LLM 密钥（AI Copilot 对话必需）
 
 在[阿里云百炼控制台](https://bailian.console.aliyun.com/)创建 API Key，然后：
 
@@ -71,7 +71,7 @@ cd frontend && npm run build                         # 前端类型检查 + 生�
 - [x] **阶段 0**：项目骨架（前后端可运行、Docker 文件、架构文档）
 - [x] **阶段 1**：数据模型 + 日程/待办/分类 CRUD API（Alembic 迁移、种子数据、22 个测试）
 - [x] **阶段 2**：日历核心视图（日/周/月）+ Todo 面板 + 拖拽入日历 + Docker 全栈
-- [ ] 阶段 3：Agent 核心（Qwen 工具调用循环 + SSE 流式聊天侧边栏）
+- [x] **阶段 3**：Agent 核心（Qwen 工具调用循环 + SSE 流式聊天侧边栏，真实联调通过）
 - [ ] 阶段 4：人机协同确认（预览块 / Diff 高亮 / 撤销）
 - [ ] 阶段 5：澄清式追问 + Todo 智能拆解 + 冲突预警
 - [ ] 阶段 6：多模态课表截图导入

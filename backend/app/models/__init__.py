@@ -5,7 +5,8 @@ Base.metadata.create_all 都是通过扫描 Base.metadata 发现表定义的，
 模型文件如果没被 import 过，它就"看不见"那张表，迁移会漏表。
 """
 from app.models.category import Category
+from app.models.conversation import Conversation, Message
 from app.models.event import Event, EventSeries
 from app.models.todo import Todo
 
-__all__ = ["Category", "Event", "EventSeries", "Todo"]
+__all__ = ["Category", "Conversation", "Event", "EventSeries", "Message", "Todo"]

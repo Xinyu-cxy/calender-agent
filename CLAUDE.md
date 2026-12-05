@@ -60,13 +60,21 @@ Docker 全栈：根目录 `docker compose up -d --build`，访问 http://localho
 - 弹窗表单用「useState 初值 + key 重挂载」初始化，不用 effect 回填（React Compiler/oxlint 会告警）
 - tsconfig 开了 verbatimModuleSyntax / erasableSyntaxOnly / noUnusedLocals：类型导入必须 `import type`，禁用 enum/参数属性，未使用变量会编译失败
 
+## Agent 层测试约定（阶段 3 起生效）
+
+- 测试**绝不真实调用 LLM**：用假客户端 monkeypatch `loop_module.llm.get_llm_client`（剧本化流式 chunk），见 tests/test_chat_stream.py
+- Agent 循环自开会话（流式响应生命周期与 Depends 会话不同步）：测试用 monkeypatch 替换 `loop_module.session_factory` 为内存库 sessionmaker（conftest.py 已内置）
+- 工具实现（agent/tools.py）永不抛异常：错误转 JSON 文本喂回模型自纠错；新工具必须同时更新 TOOLS_SCHEMA 与 _REGISTRY（有一致性测试盯着）
+- SSE 事件约定：conversation / message_delta / tool_call(start|end) / error / done，前后端解析器各自有单测（backend tests + frontend sse.test.ts）
+
 ## 当前进度
 
 - [x] 阶段 0：项目骨架（2026-12-05）
 - [x] 阶段 1：数据模型 + CRUD API + Alembic 迁移 + 种子数据（2026-12-05）
 - [x] 阶段 2：前端日历核心视图 + Todo 面板 + Docker 全栈（2026-12-05）
-- [ ] 阶段 3：Agent 核心（Qwen 工具循环 + SSE 聊天侧边栏）← 下一步
-- [ ] 阶段 4-8：见 docs/development-plan.md
+- [x] 阶段 3：Agent 核心——Qwen 工具循环 + SSE 聊天侧边栏，真实联调通过（2026-12-05）
+- [ ] 阶段 4：人机协同确认（PendingChange 预览/Diff/撤销）← 下一步
+- [ ] 阶段 5-8：见 docs/development-plan.md
 
 企微集成已决议暂缓（2026-12-05），列入未来扩展。
 

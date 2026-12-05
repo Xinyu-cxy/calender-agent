@@ -1,10 +1,12 @@
-"""测试夹具：独立的内存 SQLite + FastAPI 依赖覆盖。
+"""测试夹具：独立内存 SQLite + FastAPI 依赖覆盖 + Agent 会话工厂替换。
 
 要点：
 - 每个测试用例一个全新的内存库（StaticPool 保证同一连接贯穿整个用例），
   测完即弃，绝不碰开发库 data/planner.db；
-- app.dependency_overrides 把 get_db 换成测试会话——这是 FastAPI 测试的
-  标准做法，被测代码零改动。
+- app.dependency_overrides 把 get_db 换成测试会话——FastAPI 测试的标准做法；
+- Agent 循环（agent/loop.py）在流式响应里通过模块级 session_factory 自开会话，
+  测试把它 monkeypatch 成绑定同一内存引擎的 sessionmaker——
+  这样被测的 Agent 代码走的是与生产完全一致的路径，只是数据库换成了内存库。
 """
 from collections.abc import Generator
 
@@ -12,15 +14,17 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy import event as sa_event
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+import app.agent.loop as loop_module
 from app.db.session import Base, get_db
 from app.main import app
 
 
 @pytest.fixture()
-def db_session() -> Generator[Session, None, None]:
+def db_engine() -> Generator[Engine, None, None]:
     engine = create_engine(
         "sqlite://",
         connect_args={"check_same_thread": False},
@@ -33,21 +37,38 @@ def db_session() -> Generator[Session, None, None]:
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.close()
 
-    Base.metadata.create_all(engine)  # 测试里直接建表，不走 Alembic（迁移本身另有校验）
-    session = sessionmaker(bind=engine, autoflush=False)()
+    Base.metadata.create_all(engine)  # 测试里直接建表，不走 Alembic（迁移另有校验）
     try:
-        yield session
+        yield engine
     finally:
-        session.close()
         engine.dispose()
 
 
 @pytest.fixture()
-def client(db_session: Session) -> Generator[TestClient, None, None]:
+def db_session_factory(db_engine: Engine):
+    """绑定内存引擎的会话工厂：给 Agent 循环的 monkeypatch 用。"""
+    return sessionmaker(bind=db_engine, autoflush=False)
+
+
+@pytest.fixture()
+def db_session(db_session_factory) -> Generator[Session, None, None]:
+    session = db_session_factory()
+    try:
+        yield session
+    finally:
+        session.close()
+
+
+@pytest.fixture()
+def client(
+    db_session: Session, db_session_factory, monkeypatch
+) -> Generator[TestClient, None, None]:
     def _override_get_db() -> Generator[Session, None, None]:
         yield db_session
 
     app.dependency_overrides[get_db] = _override_get_db
+    # Agent 循环自开的会话也指向同一个内存库（StaticPool 同一连接，串行使用无冲突）
+    monkeypatch.setattr(loop_module, "session_factory", db_session_factory)
     with TestClient(app) as test_client:
         yield test_client
     app.dependency_overrides.clear()

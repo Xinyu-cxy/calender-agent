@@ -1,6 +1,6 @@
 # 系统架构设计
 
-> 本文档随阶段推进持续修订。当前对应进度：**阶段 2（前端日历核心视图）**。
+> 本文档随阶段推进持续修订。当前对应进度：**阶段 3（Agent 核心已上线，真实 Qwen 联调通过）**。
 > 面向读者的双重目标：① 作为开发的架构契约；② 作为 Agent 开发的学习材料（重点章节是第 6 节）。
 
 ## 1. 系统总览
@@ -134,7 +134,7 @@ erDiagram
 | Event | title、start_at、end_at（CHECK: end>start）、description、location、category_id、series_id、source(manual/agent) | ✅ 阶段 1 |
 | EventSeries | name、description —— 一批重复日程（如整学期课表），支持整组撤销 | ✅ 阶段 1 |
 | Todo | title、due_at、status(pending/done)、estimate_minutes、source —— 按用户反馈不设优先级/分类 | ✅ 阶段 1 |
-| Conversation / Message | Agent 对话历史（即 LLM 的「记忆」） | 阶段 3 |
+| Conversation / Message | Agent 对话历史（即 LLM 的「记忆」），完整转录含工具调用与结果 | ✅ 阶段 3 |
 | PendingChange | ⭐ 待确认的 AI 变更（人机协同核心） | 阶段 4 |
 | UserPreference | 用户偏好与精力模型（午休/睡眠/周末上限…） | 阶段 7 |
 
@@ -150,7 +150,7 @@ erDiagram
 6. **枚举用字符串而非数据库 ENUM**：status/source 存普通字符串，合法值由 Pydantic `Literal` 在 API 边界校验。理由：SQLite 无原生枚举；加新取值无需数据库迁移；对 Agent 友好（LLM 生成的就是字符串）。
 7. **分类由用户自建，不预置**（2026-12-05 用户反馈，迁移 9107e8f54179）：种子数据不创建分类；用户在事件弹窗内通过 CategoryPicker 内联新建（名称 + 颜色，无图标字段）；Todo 精简为「标题 + DDL + 状态 + 预估耗时」，不设优先级与分类。
 
-## 6. Agent 架构 ⭐（核心章节，阶段 3-4 实现）
+## 6. Agent 架构 ⭐（核心章节；阶段 3 已实现只读 Agent，阶段 4 加入写入确认）
 
 ### 6.1 什么是 Agent（30 秒版本）
 

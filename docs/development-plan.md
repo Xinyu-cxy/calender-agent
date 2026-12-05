@@ -80,25 +80,27 @@
   - [x] `npm run build` / `npm run test`(7 passed) / `npm run lint`(0 问题) 全绿
 - **知识点**：React 组件拆分、TanStack Query 缓存模型（queryKey 设计/失效）、时间轴布局算法、HTML5 拖拽（dataTransfer）、React 表单初始化范式（初值 vs effect 回填）、Docker 多阶段构建与 .dockerignore
 
-### ⬜ 阶段 3：Agent 核心 —— 工具调用循环 + 流式对话 ⭐ ← 下一步
+### ✅ 阶段 3：Agent 核心 —— 工具调用循环 + 流式对话 ⭐（2026-12-05 完成）
 
 - **目标**：跑通第一个真正的 Agent：自然语言查询/理解日历，全链路流式。
 - **交付物**：
-  - `agent/llm.py`：Qwen 客户端封装（openai SDK + DashScope base_url）
-  - `agent/tools.py`：只读工具 `query_events` / `query_todos`（JSON Schema 定义 + 执行分发）
-  - `agent/loop.py`：Agent 循环（tool_calls 解析 → 执行 → 回填 → 直到无工具调用）
-  - `agent/prompts.py`：系统提示词（角色、准则、动态时间注入）
-  - `models/`：Conversation、Message 持久化
-  - `api/routes/chat.py`：`POST /api/chat` SSE 流式接口
-  - 前端 Copilot 侧边栏：消息流、逐字渲染、工具调用状态（"正在查询日历…"）、会话持久
+  - `agent/llm.py`：Qwen 客户端封装（openai SDK + DashScope base_url，未配置 Key 时给可操作指引）
+  - `agent/tools.py`：只读工具 `query_events` / `query_todos`（JSON Schema 定义 + 注册表分发 + 错误永不抛出、喂回模型自纠错）
+  - `agent/loop.py`：Agent 循环（流式解析 tool_calls 碎片 → 执行 → 结果回填 → 直到无工具调用；MAX_TOOL_ROUNDS=8 防失控；同步生成器 + StreamingResponse 线程池）
+  - `agent/prompts.py`：系统提示词（静态准则在前 + 动态时间在后，为 prompt 缓存留余地）
+  - `models/conversation.py`：Conversation、Message（完整转录含 tool_calls/tool 结果，迁移 b242e0c4c12c）
+  - `services/chat.py`：会话/消息持久化 + `to_llm_messages` 转录回放（LLM 的"记忆"=重发历史）
+  - `api/routes/chat.py`：`POST /api/chat` SSE 流式接口 + 会话/历史查询接口
+  - 前端 Copilot：`sse.ts` 流解析器（纯函数+5 单测）、`history.ts` 转录转渲染（+2 单测）、`CopilotPanel`（逐字渲染、工具状态 chip、localStorage 会话恢复、新对话）
+  - 测试：假 LLM 客户端（monkeypatch）驱动完整循环——工具往返/历史回放/未配 Key/LLM 异常 4 条路径，后端 33 个测试全绿
 - **验收标准**：
-  - [ ] 问「我明天有什么安排」，Agent 真实调用工具查库并准确回答
-  - [ ] 回复是流式逐字出现的，工具调用过程有状态提示
-  - [ ] 刷新页面后对话历史还在
-  - [ ] LLM 挂掉时前端收到友好错误提示，日历手动功能不受影响
-- **知识点**：⭐ Function Calling 报文结构、Agent 循环的本质、系统提示词工程、SSE 协议、上下文=重发历史
+  - [x] 问「明天有什么安排」，Agent 真实调用工具查库并准确回答（**真实 Qwen 联调通过**：query_events→0 条、query_todos→1 条，回答与库中数据一致且正确推算星期）
+  - [x] 回复流式逐字出现，工具调用过程有状态提示（SSE 事件：conversation/message_delta/tool_call/done/error）
+  - [x] 刷新页面后对话历史还在（localStorage conversation_id + GET messages 转录还原）
+  - [x] LLM 挂掉时前端收到友好错误提示（error 事件），日历手动功能不受影响（REST 与 LLM 完全解耦）
+- **知识点**：⭐ Function Calling 报文结构、Agent 循环的本质、流式 tool_calls 碎片拼接、系统提示词工程、SSE 协议、上下文=重发历史、假 LLM 测试法
 
-### ⬜ 阶段 4：人机协同确认（Human-in-the-loop）⭐
+### ⬜ 阶段 4：人机协同确认（Human-in-the-loop）⭐ ← 下一步
 
 - **目标**：AI 写操作全链路：提议 → 预览 → 确认 → 落库 → 撤销。
 - **交付物**：

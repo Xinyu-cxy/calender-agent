@@ -10,6 +10,8 @@ dependencies = [
     "pydantic-settings>=2.4.0",
     "sqlalchemy>=2.0.30",
     "alembic>=1.13.0",
+    # DashScope 提供 OpenAI 兼容接口，直接用 openai SDK 接通义千问
+    "openai>=1.60.0",
 ]
 
 [project.optional-dependencies]
