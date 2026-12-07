@@ -74,8 +74,9 @@ Docker 全栈：根目录 `docker compose up -d --build`，访问 http://localho
 - [x] 阶段 2：前端日历核心视图 + Todo 面板 + Docker 全栈（2026-12-05）
 - [x] 阶段 3：Agent 核心——Qwen 工具循环 + SSE 聊天侧边栏，真实联调通过（2026-12-05）
 - [x] 阶段 4：人机协同确认——PendingChange 状态机 + propose 工具 + 预览块/Diff/批量事务/撤销，真实联调通过（2026-12-05）
-- [ ] 阶段 5：澄清追问 + Todo 智能拆解 + 冲突预警 ← 下一步
-- [ ] 阶段 6-8：见 docs/development-plan.md
+- [x] 阶段 5：澄清追问（ask_user）+ 冲突预警（check_time_conflicts + 替代时段算法）+ Todo 智能拆解，真实验收通过（2026-12-05）
+- [ ] 阶段 6：多模态课表截图导入（qwen-vl）← 下一步
+- [ ] 阶段 7-8：见 docs/development-plan.md
 
 ## 变更（PendingChange）约定（阶段 4 起生效）
 
@@ -84,6 +85,7 @@ Docker 全栈：根目录 `docker compose up -d --build`，访问 http://localho
 - accept_all 是同一事务：一条失败整批回滚；新加变更类型时保持这个边界
 - 前端确认入口有两处（日历预览块 ✓/✗、侧边栏变更卡片），共用 features/changes/hooks.ts 的 mutations，成功后同时失效 changes/events/todos 三类缓存
 - 自动模式（ChatRequest.auto_mode，前端 Copilot「自动」开关，默认关）：propose 后由系统立即接受，但**必须仍走 PendingChange 通道**（保审计与撤销）；未来新增任何写入能力都不得提供绕过 PendingChange 的直写选项
+- LLM 工具参数防御（真实事故教训）：id 类参数在 propose 层归一化（0/""→null，`_clean_fk_id`）+ 外键存在性检查；accept 层重验存在性与合并时间（防提议后漂移）；提取异常信息不可盲信 `exc.detail`（SQLAlchemy 的 `.detail` 是 list），用 `loop._exc_detail`；新增工具字段时保持这套防御
 
 企微集成已决议暂缓（2026-12-05），列入未来扩展。
 

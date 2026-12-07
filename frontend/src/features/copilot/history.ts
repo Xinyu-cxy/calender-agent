@@ -10,12 +10,15 @@ export type ChatItem =
   | { kind: 'user'; text: string }
   | { kind: 'assistant'; text: string; streaming?: boolean }
   | { kind: 'tool'; name: string; status: 'start' | 'end'; summary?: string }
+  | { kind: 'ask'; question: string; options: string[] }
   | { kind: 'error'; text: string }
 
 /** 工具名 -> 用户可读文案（新工具上线时在这里补；auto_apply 为自动模式的虚拟条目） */
 export const TOOL_LABELS: Record<string, string> = {
   query_events: '查询日程',
   query_todos: '查询待办',
+  check_time_conflicts: '检查时间冲突',
+  ask_user: '向你提问',
   propose_event_changes: '提议日程变更',
   propose_todo_changes: '提议待办变更',
   auto_apply: '自动应用',
@@ -24,10 +27,21 @@ export const TOOL_LABELS: Record<string, string> = {
 /** 工具结果 JSON -> 一行摘要（与后端 loop._summarize 同口径） */
 export function summarizeToolResult(toolName: string | null, content: string): string {
   try {
-    const data = JSON.parse(content) as { error?: string; count?: number }
+    const data = JSON.parse(content) as {
+      error?: string
+      count?: number
+      has_conflict?: boolean
+      conflicts?: unknown[]
+      suggestions?: unknown[]
+    }
     if (typeof data.error === 'string') return `失败：${data.error}`
     if (toolName === 'query_events') return `查到 ${data.count ?? 0} 条日程`
     if (toolName === 'query_todos') return `查到 ${data.count ?? 0} 条待办`
+    if (toolName === 'check_time_conflicts') {
+      return data.has_conflict
+        ? `发现 ${data.conflicts?.length ?? 0} 个冲突，${data.suggestions?.length ?? 0} 个替代时段`
+        : '该时段空闲'
+    }
   } catch {
     // 非 JSON 结果走兜底文案
   }
@@ -43,6 +57,22 @@ export function historyToItems(messages: ChatMessageDTO[]): ChatItem[] {
       // 带 tool_calls 的 assistant 消息没有可读文本，其信息由随后的 tool 消息呈现
       if (m.content) items.push({ kind: 'assistant', text: m.content })
     } else if (m.role === 'tool') {
+      // ask_user 的结果还原成可点选的问题卡片（而不是普通工具 chip）
+      if (m.tool_name === 'ask_user') {
+        try {
+          const d = JSON.parse(m.content) as {
+            asked?: boolean
+            question?: string
+            options?: string[]
+          }
+          if (d.asked && d.question) {
+            items.push({ kind: 'ask', question: d.question, options: d.options ?? [] })
+            continue
+          }
+        } catch {
+          // 解析失败退回普通 chip 展示
+        }
+      }
       items.push({
         kind: 'tool',
         name: m.tool_name ?? '工具',

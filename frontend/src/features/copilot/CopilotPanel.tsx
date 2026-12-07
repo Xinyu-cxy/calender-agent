@@ -92,11 +92,17 @@ export function CopilotPanel() {
     localStorage.setItem(AUTO_MODE_KEY, on ? '1' : '0')
   }
 
-  async function handleSend(e?: FormEvent) {
+  function handleSend(e?: FormEvent) {
     e?.preventDefault()
     const text = input.trim()
     if (!text || busy) return
     setInput('')
+    void submitMessage(text)
+  }
+
+  /** 发送一条消息（输入框提交与澄清选项点击共用） */
+  async function submitMessage(text: string) {
+    if (!text.trim() || busy) return
     setBusy(true)
     setItems((prev) => [...prev, { kind: 'user', text }])
 
@@ -151,6 +157,17 @@ export function CopilotPanel() {
           case 'changes_proposed':
             // Agent 生成了新的变更提议：立即刷新变更卡片与日历预览块
             void queryClient.invalidateQueries({ queryKey: ['changes'] })
+            break
+          case 'ask_user':
+            // 澄清问题：渲染成可点选的选项卡片（点选项 = 发送该文本为下一条消息）
+            setItems((prev) => [
+              ...prev,
+              {
+                kind: 'ask',
+                question: String(data.question ?? ''),
+                options: Array.isArray(data.options) ? data.options.map(String) : [],
+              },
+            ])
             break
           case 'changes_applied': {
             // 自动模式：变更已被系统直接应用——刷新三处数据源，并在聊天流里提示可撤销
@@ -250,6 +267,27 @@ export function CopilotPanel() {
                   {item.status === 'start'
                     ? `🔧 正在${TOOL_LABELS[item.name] ?? item.name}…`
                     : `✓ ${TOOL_LABELS[item.name] ?? item.name}${item.summary ? ` · ${item.summary}` : ''}`}
+                </div>
+              )
+            case 'ask':
+              return (
+                <div key={i} className="msg msg--ask">
+                  <div className="ask-question">❓ {item.question}</div>
+                  {item.options.length > 0 && (
+                    <div className="ask-options">
+                      {item.options.map((opt) => (
+                        <button
+                          key={opt}
+                          type="button"
+                          className="ask-option"
+                          disabled={busy}
+                          onClick={() => void submitMessage(opt)}
+                        >
+                          {opt}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )
             case 'error':

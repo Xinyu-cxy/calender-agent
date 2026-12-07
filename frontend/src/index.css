@@ -773,6 +773,48 @@ button {
   font-size: 0.8rem;
 }
 
+/* 澄清问题卡片（ask_user）：可点选选项，点击即作为下一条消息发送 */
+.msg--ask {
+  align-self: stretch;
+  background: var(--primary-soft);
+  border: 1px solid #c7d2fe;
+  border-radius: 10px;
+  padding: 10px;
+}
+
+.ask-question {
+  font-size: 0.85rem;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.ask-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.ask-option {
+  border: 1px solid var(--primary);
+  color: var(--primary);
+  background: var(--surface);
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+.ask-option:hover:not(:disabled) {
+  background: var(--primary);
+  color: #fff;
+}
+
+.ask-option:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .msg-cursor {
   animation: blink 1s step-end infinite;
   color: var(--primary);

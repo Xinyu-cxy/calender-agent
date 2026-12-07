@@ -59,6 +59,15 @@ def _summarize(tool_name: str, result_json: str) -> str:
         return f"查到 {data.get('count', 0)} 条日程"
     if tool_name == "query_todos":
         return f"查到 {data.get('count', 0)} 条待办"
+    if tool_name == "check_time_conflicts":
+        if data.get("has_conflict"):
+            return (
+                f"发现 {len(data.get('conflicts') or [])} 个冲突，"
+                f"{len(data.get('suggestions') or [])} 个替代时段"
+            )
+        return "该时段空闲"
+    if tool_name == "ask_user":
+        return "已向用户提问" if data.get("asked") else "执行完成"
     if tool_name.startswith("propose_"):
         if data.get("auto_applied"):
             return f"已自动应用 {data.get('proposed', 0)} 条变更（可撤销）"
@@ -69,8 +78,24 @@ def _summarize(tool_name: str, result_json: str) -> str:
         summary = f"生成 {proposed} 条变更提议"
         if errors:
             summary += f"（{errors} 条失败）"
+        if data.get("conflicts"):
+            summary += f"，其中 {len(data['conflicts'])} 条与现有日程冲突"
         return summary + "，待用户确认"
     return "执行完成"
+
+
+def _exc_detail(exc: Exception) -> str:
+    """提取可读的错误信息，永远返回非空字符串。
+
+    教训（真实事故）：不能盲目 getattr(exc, "detail")——SQLAlchemy 的
+    IntegrityError.detail 是个 list（空时为 []），曾把错误渲染成
+    「自动应用失败：[]」，模型和用户都无从排查。只认非空字符串，
+    否则退化为「异常类型: 消息」并截断，防止 SSE 报文过长。
+    """
+    detail = getattr(exc, "detail", None)
+    if isinstance(detail, str) and detail.strip():
+        return detail[:500]
+    return f"{type(exc).__name__}: {exc}"[:500]
 
 
 def _auto_apply(db, change_ids: list[int], result_json: str) -> tuple[str, bool]:
@@ -83,8 +108,7 @@ def _auto_apply(db, change_ids: list[int], result_json: str) -> tuple[str, bool]
     try:
         changes_service.accept_all(db, ids=change_ids)
     except Exception as exc:
-        detail = getattr(exc, "detail", str(exc))
-        obj["auto_apply_error"] = f"自动应用失败：{detail}"
+        obj["auto_apply_error"] = f"自动应用失败：{_exc_detail(exc)}"
         return json.dumps(obj, ensure_ascii=False), False
     obj["auto_applied"] = True
     return json.dumps(obj, ensure_ascii=False), True
@@ -105,6 +129,7 @@ def agent_stream(
     - tool_call:        {status, tool, call_id, summary?}  工具调用开始/结束
     - changes_proposed: {change_ids, count}      生成了待确认变更（确认模式）
     - changes_applied:  {change_ids, count}      变更已自动应用（自动模式）
+    - ask_user:         {question, options}      澄清问题（前端渲染选项卡片）
     - error:            {message}                可展示给用户的错误
     - done:             {conversation_id}        本轮正常结束
     """
@@ -221,6 +246,21 @@ def agent_stream(
                                 "changes_proposed",
                                 {"change_ids": proposed, "count": len(proposed)},
                             )
+                # 澄清提问：把结构化问题推给前端（渲染成可点选的选项卡片）
+                if call["name"] == "ask_user":
+                    try:
+                        ask = json.loads(result)
+                    except json.JSONDecodeError:
+                        ask = {}
+                    if ask.get("asked"):
+                        yield _sse(
+                            "ask_user",
+                            {
+                                "question": ask.get("question", ""),
+                                "options": ask.get("options") or [],
+                                "call_id": call["id"],
+                            },
+                        )
                 yield _sse(
                     "tool_call",
                     {

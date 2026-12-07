@@ -13,8 +13,9 @@ class EventCreate(BaseModel):
     end_at: LocalDatetime
     description: str = Field(default="", max_length=5000)
     location: str = Field(default="", max_length=200)
-    category_id: int | None = None
-    series_id: int | None = None
+    # ge=1：自增 id 从 1 起，0 不是合法引用（LLM 爱拿 0 当"无"，见 changes._clean_fk_id）
+    category_id: int | None = Field(default=None, ge=1)
+    series_id: int | None = Field(default=None, ge=1)
 
     @model_validator(mode="after")
     def _check_time_range(self) -> "EventCreate":
@@ -32,8 +33,8 @@ class EventUpdate(BaseModel):
     end_at: LocalDatetime | None = None
     description: str | None = Field(default=None, max_length=5000)
     location: str | None = Field(default=None, max_length=200)
-    category_id: int | None = None
-    series_id: int | None = None
+    category_id: int | None = Field(default=None, ge=1)
+    series_id: int | None = Field(default=None, ge=1)
 
 
 class EventRead(BaseModel):

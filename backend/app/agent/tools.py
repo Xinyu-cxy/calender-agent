@@ -4,8 +4,10 @@ Function Calling 的本质：把「有哪些函数可用、参数长什么样」
 描述给模型；模型不执行代码，只输出「我想调用 X，参数是 Y」的结构化请求，
 真正执行的是我们这里的 execute_tool()，结果再喂回给模型。
 
-工具分两类（「读随便、写必须确认」，docs/architecture.md 6.2 节）：
-- 只读工具（query_*）：直接执行，结果回给模型；
+工具分三类（「读随便、问清楚、写必须确认」，docs/architecture.md 6.2 节）：
+- 只读工具（query_* / check_time_conflicts）：直接执行，结果回给模型；
+- 交互工具（ask_user）：向用户提澄清问题（前端渲染成可点选选项卡片），
+  调用后本轮结束，用户的回答作为下一条消息回来；
 - 写入工具（propose_*）：**不直接改数据**，只生成 PendingChange 预览，
   用户在界面上确认后才由 services/changes.py 真正落库。
 
@@ -21,6 +23,7 @@ from sqlalchemy.orm import Session
 
 from app.models import Event, Todo
 from app.services import changes as changes_service
+from app.services import conflicts as conflicts_service
 from app.services import events as events_service
 from app.services import todos as todos_service
 
@@ -45,7 +48,10 @@ _EVENT_CHANGE_ITEM = {
         "end_at": {"type": "string", "description": f"结束时间，{_TIME_FMT}（create 必填）"},
         "location": {"type": "string", "description": "地点（可选）"},
         "description": {"type": "string", "description": "备注（可选）"},
-        "category_id": {"type": "integer", "description": "分类 id（可选，须是已存在的分类）"},
+        "category_id": {
+            "type": "integer",
+            "description": "分类 id（可选，须是已存在的分类；无分类时省略或传 null，勿传 0）",
+        },
     },
     "required": ["operation"],
 }
@@ -113,6 +119,53 @@ TOOLS_SCHEMA: list[dict] = [
                     },
                 },
                 "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "check_time_conflicts",
+            "description": (
+                "检查某时间段与现有日程是否冲突，冲突时返回按距离排序的空闲替代时段。"
+                "创建日程、或修改日程时间之前应先调用；若有冲突，"
+                "用 ask_user 让用户在「替代时段 / 保持重叠 / 另定时间」中选择，不要替用户决定。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "start": {"type": "string", "description": f"开始时间，{_TIME_FMT}"},
+                    "end": {"type": "string", "description": f"结束时间，{_TIME_FMT}"},
+                    "event_id": {
+                        "type": "integer",
+                        "description": "修改已有日程时传其 id（冲突计算会排除它自己）",
+                    },
+                },
+                "required": ["start", "end"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "ask_user",
+            "description": (
+                "当关键信息不足（如完全没有时间线索、指代不明）、或需要用户在多个方案中"
+                "做选择时，提出一个澄清问题。界面会渲染成可点选的选项卡片。"
+                "调用后应立即结束本轮回复，等待用户下一条消息，严禁自问自答或替用户决定。"
+                "一次只问一个问题。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "question": {"type": "string", "description": "要问用户的问题，简洁明确"},
+                    "options": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "可点选的选项（2-6 个，如候选时间段）；开放式问题可省略",
+                    },
+                },
+                "required": ["question"],
             },
         },
     },
@@ -208,6 +261,54 @@ def _query_todos(db: Session, args: dict, context: dict | None = None) -> str:
     )
 
 
+def _check_time_conflicts(db: Session, args: dict, context: dict | None = None) -> str:
+    start = datetime.fromisoformat(args["start"])
+    end = datetime.fromisoformat(args["end"])
+    if end <= start:
+        return json.dumps({"error": "end 必须晚于 start"}, ensure_ascii=False)
+    exclude = args.get("event_id")
+    conflicts = conflicts_service.find_conflicts(db, start, end, exclude_event_id=exclude)
+    suggestions = (
+        conflicts_service.suggest_alternative_slots(db, start, end, exclude_event_id=exclude)
+        if conflicts
+        else []
+    )
+    return json.dumps(
+        {
+            "has_conflict": bool(conflicts),
+            "conflicts": [_fmt_event(e) for e in conflicts],
+            "suggestions": [
+                {
+                    "start": s["start"].strftime("%Y-%m-%d %H:%M"),
+                    "end": s["end"].strftime("%Y-%m-%d %H:%M"),
+                }
+                for s in suggestions
+            ],
+        },
+        ensure_ascii=False,
+    )
+
+
+def _ask_user(db: Session, args: dict, context: dict | None = None) -> str:
+    """澄清提问：不查库不改库，把问题结构化后由循环转成 SSE ask_user 事件。"""
+    question = str(args.get("question") or "").strip()
+    if not question:
+        return json.dumps({"error": "question 不能为空"}, ensure_ascii=False)
+    options = args.get("options") or []
+    if not isinstance(options, list) or not all(isinstance(o, str) for o in options):
+        return json.dumps({"error": "options 必须是字符串数组"}, ensure_ascii=False)
+    options = [o.strip() for o in options[:6] if o.strip()]
+    return json.dumps(
+        {
+            "asked": True,
+            "question": question,
+            "options": options,
+            "note": "问题已展示给用户。请立即用一句话结束本轮，等待用户回复，不要再调用任何工具。",
+        },
+        ensure_ascii=False,
+    )
+
+
 def _propose_event_changes(db: Session, args: dict, context: dict | None = None) -> str:
     changes = args.get("changes")
     if not isinstance(changes, list) or not changes:
@@ -231,6 +332,8 @@ def _propose_todo_changes(db: Session, args: dict, context: dict | None = None) 
 _REGISTRY = {
     "query_events": _query_events,
     "query_todos": _query_todos,
+    "check_time_conflicts": _check_time_conflicts,
+    "ask_user": _ask_user,
     "propose_event_changes": _propose_event_changes,
     "propose_todo_changes": _propose_todo_changes,
 }

@@ -72,6 +72,52 @@ def test_query_todos_status_filter(db_session):
     assert everything["count"] == 2
 
 
+def test_check_time_conflicts(db_session):
+    _seed(db_session)  # 本文件的 _seed：数据结构 12-08 10:00-11:40
+    out = json.loads(execute_tool(
+        db_session, "check_time_conflicts",
+        '{"start": "2026-12-08T11:00:00", "end": "2026-12-08T12:00:00"}',
+    ))
+    assert out["has_conflict"] is True
+    assert out["conflicts"][0]["title"] == "数据结构"
+    assert len(out["suggestions"]) >= 1
+    # 建议时段本身必须无冲突（建议是可执行的，不是糊弄模型的）
+    for s in out["suggestions"]:
+        free = json.loads(execute_tool(db_session, "check_time_conflicts", json.dumps({
+            "start": s["start"].replace(" ", "T") + ":00",
+            "end": s["end"].replace(" ", "T") + ":00",
+        })))
+        assert free["has_conflict"] is False
+
+
+def test_check_time_conflicts_free_slot(db_session):
+    _seed(db_session)
+    out = json.loads(execute_tool(
+        db_session, "check_time_conflicts",
+        '{"start": "2026-12-08T14:00:00", "end": "2026-12-08T15:00:00"}',
+    ))
+    assert out == {"has_conflict": False, "conflicts": [], "suggestions": []}
+
+
+def test_ask_user_tool(db_session):
+    out = json.loads(execute_tool(
+        db_session, "ask_user",
+        json.dumps({"question": "会议安排在几点？", "options": ["上午10点", "下午2点"]},
+                   ensure_ascii=False),
+    ))
+    assert out["asked"] is True
+    assert out["question"] == "会议安排在几点？"
+    assert out["options"] == ["上午10点", "下午2点"]
+
+
+def test_ask_user_validates(db_session):
+    assert "error" in json.loads(execute_tool(db_session, "ask_user", "{}"))
+    bad = json.loads(execute_tool(
+        db_session, "ask_user", json.dumps({"question": "x", "options": "不是数组"})
+    ))
+    assert "error" in bad
+
+
 def test_bad_arguments_returns_error_not_raise(db_session):
     """坏参数/坏 JSON/未知工具都返回错误 JSON，绝不抛异常（错误喂回模型自纠错）。"""
     bad_time = json.loads(

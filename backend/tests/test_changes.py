@@ -148,6 +148,19 @@ def test_undo_create_removes_event(client: TestClient, db_session):
     assert client.get("/api/events").json() == []
 
 
+def test_propose_reports_conflicts(db_session):
+    """提议与现有日程重叠时：预览照常生成（允许重叠），但结果必须带冲突信息。"""
+    _seed_event(db_session)  # 项目评审 16:00-17:00
+    out = _propose_events(db_session, [
+        {"operation": "create", "title": "重叠会议",
+         "start_at": "2026-12-08T16:30:00", "end_at": "2026-12-08T17:30:00"},
+    ])
+    assert out["proposed"] == 1
+    assert len(out["conflicts"]) == 1
+    assert out["conflicts"][0]["conflicts"][0]["title"] == "项目评审"
+    assert "conflict_hint" in out
+
+
 def test_accept_all_batch(client: TestClient, db_session):
     _propose_events(db_session, [
         {"operation": "create", "title": "A", "start_at": "2026-12-09T09:00:00",
@@ -278,3 +291,73 @@ def test_system_prompt_reflects_mode():
 
     assert "自动模式" in build_system_prompt(auto_mode=True)
     assert "确认模式" in build_system_prompt(auto_mode=False)
+
+
+# ---- 回归：真实事故「LLM 输出 category_id=0 导致 accept 炸外键」（2026-12-05）----
+
+
+def test_propose_normalizes_category_id_zero(client: TestClient, db_session):
+    """Qwen 会把「无分类」写成 category_id=0：必须归一化为 null 而不是落库炸 FK。"""
+    out = _propose_events(db_session, [{
+        "operation": "create", "title": "看电影",
+        "start_at": "2027-01-05T18:00:00", "end_at": "2027-01-05T21:00:00",
+        "category_id": 0,
+    }])
+    assert out["proposed"] == 1 and out["errors"] == []
+    cid = out["change_ids"][0]
+    assert client.post(f"/api/changes/{cid}/accept").status_code == 200
+    events = client.get("/api/events").json()
+    assert len(events) == 1
+    assert events[0]["category_id"] is None  # 0 已被归一化为无分类
+
+
+def test_propose_rejects_nonexistent_category(db_session):
+    out = _propose_events(db_session, [{
+        "operation": "create", "title": "X",
+        "start_at": "2027-01-05T18:00:00", "end_at": "2027-01-05T21:00:00",
+        "category_id": 999,
+    }])
+    assert out["proposed"] == 0
+    assert "分类" in out["errors"][0]["error"]
+
+
+def test_accept_after_category_deleted_400_not_500(client: TestClient, db_session, category_id):
+    """提议后分类被用户删除：accept 应 400 明确报错，而非 500 IntegrityError。"""
+    out = _propose_events(db_session, [{
+        "operation": "create", "title": "带分类",
+        "start_at": "2027-01-05T18:00:00", "end_at": "2027-01-05T21:00:00",
+        "category_id": category_id,
+    }])
+    cid = out["change_ids"][0]
+    assert client.delete(f"/api/categories/{category_id}").status_code == 204
+    resp = client.post(f"/api/changes/{cid}/accept")
+    assert resp.status_code == 400
+    assert "分类" in resp.json()["detail"]
+
+
+def test_manual_api_rejects_category_id_zero(client: TestClient):
+    """手动 API 对 0 是严格拒绝（422）：归一化宽容只给 LLM 工具层。"""
+    resp = client.post("/api/events", json={
+        "title": "X", "start_at": "2027-01-05T18:00:00",
+        "end_at": "2027-01-05T21:00:00", "category_id": 0,
+    })
+    assert resp.status_code == 422
+
+
+def test_auto_apply_error_message_never_empty(db_session, monkeypatch):
+    """SQLAlchemy IntegrityError 的 .detail 是 list（空时 []），
+    曾把错误渲染成「自动应用失败：[]」。修复后必须回退为「类型: 消息」。"""
+
+    class WeirdError(Exception):
+        detail: list = []  # 模拟 SQLAlchemy StatementError.detail
+
+    def _boom(_db, ids=None):
+        raise WeirdError("FOREIGN KEY constraint failed")
+
+    monkeypatch.setattr(loop_module.changes_service, "accept_all", _boom)
+    out, ok = loop_module._auto_apply(db_session, [1], '{"proposed": 1, "change_ids": [1]}')
+    assert ok is False
+    err = json.loads(out)["auto_apply_error"]
+    assert "WeirdError" in err
+    assert "FOREIGN KEY" in err
+    assert err != "自动应用失败：[]"

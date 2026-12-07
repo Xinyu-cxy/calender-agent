@@ -2,6 +2,7 @@
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import IntegrityError
 
 from app.api.routes import categories, changes, chat, events, todos
 from app.core.config import get_settings
@@ -55,3 +56,10 @@ async def bad_request_handler(request: Request, exc: BadRequestError) -> JSONRes
 @app.exception_handler(ConflictError)
 async def conflict_handler(request: Request, exc: ConflictError) -> JSONResponse:
     return JSONResponse(status_code=409, content={"detail": exc.detail})
+
+
+@app.exception_handler(IntegrityError)
+async def integrity_error_handler(request: Request, exc: IntegrityError) -> JSONResponse:
+    """兜底：外键/唯一约束冲突应在 service 层预检并转为 400/409，
+    这里防止漏网的数据库完整性错误变成裸 500（真实事故：category_id=0）。"""
+    return JSONResponse(status_code=409, content={"detail": f"数据完整性冲突：{exc.orig}"})

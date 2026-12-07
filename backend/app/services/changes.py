@@ -20,9 +20,10 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import BadRequestError, NotFoundError
 from app.db.session import local_now
-from app.models import Event, PendingChange, Todo
-from app.schemas.event import EventCreate
-from app.schemas.todo import TodoCreate
+from app.models import Category, Event, PendingChange, Todo
+from app.schemas.event import EventCreate, EventUpdate
+from app.schemas.todo import TodoCreate, TodoUpdate
+from app.services import conflicts as conflicts_service
 
 # 各实体允许 AI 提议的字段白名单（series_id 等内部字段不开放给工具层）
 EVENT_CREATE_FIELDS = ("title", "description", "location", "start_at", "end_at", "category_id")
@@ -49,6 +50,30 @@ def _parse_dt(v) -> datetime | None:
 def _normalize(data: dict) -> dict:
     """datetime -> ISO 字符串，保证 payload 可 JSON 序列化。"""
     return {k: _dt_to_iso(v) for k, v in data.items()}
+
+
+def _clean_fk_id(value):
+    """LLM 常把「无/空」输出成 0 或空串（如 category_id=0）：归一化为 None。
+
+    0 不是合法自增 id，直接落库会触发外键约束（真实事故：Qwen 提议
+    category_id=0，accept 时 IntegrityError）。对外宽容、对内严格：
+    工具层归一化，schema 层 ge=1 拒绝（手动 API 传 0 会 422）。
+    """
+    if value is None or value == "" or value == 0 or value == "0":
+        return None
+    return value
+
+
+def _ensure_category_exists(db: Session, category_id) -> None:
+    """提议时检查分类存在（与手动 API events_service 同源规则，AI 无特权）。"""
+    if category_id is not None and db.get(Category, category_id) is None:
+        raise NotFoundError(f"分类 {category_id} 不存在")
+
+
+def _check_category_for_apply(db: Session, change: PendingChange, category_id) -> None:
+    """accept 时的外键漂移检查：分类可能在提议之后被用户删除。"""
+    if category_id is not None and db.get(Category, category_id) is None:
+        raise BadRequestError(f"变更 {change.id} 引用的分类 {category_id} 已不存在，无法应用")
 
 
 def _event_to_dict(e: Event) -> dict:
@@ -105,6 +130,9 @@ def propose_event_changes(
             op = raw.get("operation")
             if op == "create":
                 fields = {k: v for k, v in raw.items() if k in EVENT_CREATE_FIELDS}
+                if "category_id" in fields:
+                    fields["category_id"] = _clean_fk_id(fields["category_id"])
+                _ensure_category_exists(db, fields.get("category_id"))
                 payload = _validate_event_payload(fields)
                 change = PendingChange(
                     entity_type="event", operation="create",
@@ -122,12 +150,16 @@ def propose_event_changes(
                     patch = {k: v for k, v in raw.items() if k in EVENT_UPDATE_FIELDS}
                     if not patch:
                         raise BadRequestError(f"第{idx + 1}条：update 至少包含一个要修改的字段")
-                    # 合并后校验时间（与 events_service.update_event 同口径）
-                    start = _parse_dt(patch.get("start_at")) or event.start_at
-                    end = _parse_dt(patch.get("end_at")) or event.end_at
+                    if "category_id" in patch:
+                        patch["category_id"] = _clean_fk_id(patch["category_id"])
+                    _ensure_category_exists(db, patch.get("category_id"))
+                    # 与手动 PATCH 同源校验（类型/长度），再合并校验时间
+                    validated = EventUpdate(**patch).model_dump(exclude_unset=True)
+                    start = validated.get("start_at") or event.start_at
+                    end = validated.get("end_at") or event.end_at
                     if end <= start:
                         raise BadRequestError(f"第{idx + 1}条：结束时间必须晚于开始时间")
-                    payload = _normalize(patch)
+                    payload = _normalize(dict(validated))
                 else:
                     payload = {}
                 change = PendingChange(
@@ -149,12 +181,57 @@ def propose_event_changes(
     db.commit()
     for c in created:
         db.refresh(c)
-    return {
+    result = {
         "proposed": len(created),
         "change_ids": [c.id for c in created],
         "errors": errors,
         "note": "变更已存为预览（pending），需用户在界面上确认后才会生效",
     }
+    conflicts = _collect_conflicts(db, created)
+    if conflicts:
+        result["conflicts"] = conflicts
+        result["conflict_hint"] = (
+            "以上变更与现有日程时间重叠（系统允许重叠，预览照常生成）。"
+            "必须如实告知用户冲突详情；若用户没有明确表示要重叠，"
+            "用 ask_user 提供「改用建议时段 / 保持重叠 / 另定时间」的选择。"
+        )
+    return result
+
+
+def _collect_conflicts(db: Session, created: list[PendingChange]) -> list[dict]:
+    """提议兜底：即使模型跳过了 check_time_conflicts，结果里也带上冲突信息。"""
+    notes: list[dict] = []
+    for c in created:
+        if c.entity_type != "event" or c.operation == "delete":
+            continue
+        payload = json.loads(c.payload)
+        exclude = None
+        if c.operation == "create":
+            start, end = _parse_dt(payload.get("start_at")), _parse_dt(payload.get("end_at"))
+        else:
+            entity = db.get(Event, c.entity_id) if c.entity_id else None
+            if entity is None:
+                continue
+            start = _parse_dt(payload.get("start_at")) or entity.start_at
+            end = _parse_dt(payload.get("end_at")) or entity.end_at
+            exclude = c.entity_id
+        if start is None or end is None:
+            continue
+        overlaps = conflicts_service.find_conflicts(db, start, end, exclude_event_id=exclude)
+        if overlaps:
+            notes.append({
+                "change_id": c.id,
+                "conflicts": [
+                    {
+                        "id": e.id,
+                        "title": e.title,
+                        "start": e.start_at.strftime("%Y-%m-%d %H:%M"),
+                        "end": e.end_at.strftime("%H:%M"),
+                    }
+                    for e in overlaps
+                ],
+            })
+    return notes
 
 
 def propose_todo_changes(
@@ -186,7 +263,9 @@ def propose_todo_changes(
                     patch = {k: v for k, v in raw.items() if k in TODO_UPDATE_FIELDS}
                     if not patch:
                         raise BadRequestError(f"第{idx + 1}条：update 至少包含一个要修改的字段")
-                    payload = _normalize(patch)
+                    # 与手动 PATCH 同源校验（status Literal、字段长度等）
+                    validated = TodoUpdate(**patch).model_dump(exclude_unset=True)
+                    payload = _normalize(dict(validated))
                 else:
                     payload = {}
                 change = PendingChange(
@@ -264,6 +343,7 @@ def _apply_event_change(db: Session, change: PendingChange, payload: dict) -> No
     """应用单条事件变更。不 commit——事务边界由调用方（accept/accept_all）统一控制。"""
     if change.operation == "create":
         data = _validate_event_payload(payload)  # 应用前重新校验（防提议后规则/数据漂移）
+        _check_category_for_apply(db, change, data.get("category_id"))
         event = Event(
             title=data["title"],
             description=data.get("description") or "",
@@ -280,6 +360,14 @@ def _apply_event_change(db: Session, change: PendingChange, payload: dict) -> No
         event = db.get(Event, change.entity_id)
         if event is None:
             raise BadRequestError(f"目标日程 {change.entity_id} 已不存在，无法应用变更 {change.id}")
+        _check_category_for_apply(db, change, payload.get("category_id"))
+        # 漂移重校验：目标日程可能在提议后被手动改过，合并后再验一次时间
+        start = _parse_dt(payload.get("start_at")) or event.start_at
+        end = _parse_dt(payload.get("end_at")) or event.end_at
+        if end <= start:
+            raise BadRequestError(
+                f"变更 {change.id} 应用后结束将早于开始（日程可能已被手动修改），请重新提议"
+            )
         change.before_snapshot = json.dumps(
             {k: _dt_to_iso(getattr(event, k)) for k in payload}, ensure_ascii=False
         )

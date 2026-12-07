@@ -199,5 +199,23 @@ def test_llm_api_error_yields_error_event(client: TestClient, monkeypatch):
     assert "LLM 服务调用失败" in events[-1]["data"]["message"]
 
 
+def test_sse_emits_ask_user(client: TestClient, db_session, monkeypatch):
+    """模型调用 ask_user：SSE 推送结构化问题（前端渲染成选项卡片）。"""
+    args_json = json.dumps(
+        {"question": "会议安排在几点？", "options": ["上午10点", "下午2点"]}, ensure_ascii=False
+    )
+    round1 = [_chunk(tool_calls=[_frag(0, frag_id="c1", name="ask_user", arguments=args_json)])]
+    round2 = [_chunk(content="好的，等你的选择。")]
+    fake = FakeClient([round1, round2])
+    monkeypatch.setattr(loop_module.llm, "get_llm_client", lambda: fake)
+
+    with client.stream("POST", "/api/chat", json={"message": "帮我安排个会"}) as resp:
+        body = "".join(resp.iter_text())
+
+    assert "event: ask_user" in body
+    assert "会议安排在几点？" in body
+    assert "上午10点" in body
+
+
 def test_messages_404_for_missing_conversation(client: TestClient):
     assert client.get("/api/conversations/999/messages").status_code == 404

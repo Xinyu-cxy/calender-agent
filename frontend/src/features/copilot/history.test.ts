@@ -38,4 +38,38 @@ describe('historyToItems', () => {
     expect(summarizeToolResult('query_events', '{"error":"boom"}')).toBe('失败：boom')
     expect(summarizeToolResult('query_todos', 'not-json')).toBe('执行完成')
   })
+
+  it('ask_user 的工具消息还原为可点选问题卡片', () => {
+    const items = historyToItems([
+      msg({ role: 'user', content: '帮我安排个会' }),
+      msg({
+        role: 'tool',
+        tool_name: 'ask_user',
+        content: '{"asked":true,"question":"会议安排在几点？","options":["上午10点","下午2点"]}',
+      }),
+      msg({ role: 'assistant', content: '等你选择～' }),
+    ])
+    expect(items[1]).toEqual({
+      kind: 'ask',
+      question: '会议安排在几点？',
+      options: ['上午10点', '下午2点'],
+    })
+    // ask_user 不再重复渲染为普通工具 chip
+    expect(items.filter((it) => it.kind === 'tool')).toHaveLength(0)
+  })
+
+  it('check_time_conflicts 的摘要', () => {
+    expect(
+      summarizeToolResult(
+        'check_time_conflicts',
+        '{"has_conflict":true,"conflicts":[{}],"suggestions":[{},{}]}',
+      ),
+    ).toBe('发现 1 个冲突，2 个替代时段')
+    expect(
+      summarizeToolResult(
+        'check_time_conflicts',
+        '{"has_conflict":false,"conflicts":[],"suggestions":[]}',
+      ),
+    ).toBe('该时段空闲')
+  })
 })

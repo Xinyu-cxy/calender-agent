@@ -1,6 +1,6 @@
 # 系统架构设计
 
-> 本文档随阶段推进持续修订。当前对应进度：**阶段 4（Agent 读写全链路 + 人机协同确认已上线，真实 Qwen 联调通过）**。
+> 本文档随阶段推进持续修订。当前对应进度：**阶段 5（Agent 具备澄清追问、冲突预警、Todo 拆解能力，均经真实 Qwen 验收）**。
 > 面向读者的双重目标：① 作为开发的架构契约；② 作为 Agent 开发的学习材料（重点章节是第 6 节）。
 
 ## 1. 系统总览
@@ -177,15 +177,18 @@ erDiagram
 
 ### 6.2 工具设计：读随便，写必须确认
 
-| 类别 | 工具（规划） | 行为 | 阶段 |
+| 类别 | 工具 | 行为 | 状态 |
 |---|---|---|---|
-| 只读 | `query_events` / `query_todos` | 直接执行，结果回给模型 | 3 |
-| 只读 | `scan_free_slots`（空闲扫描） | 直接执行 | 7 |
-| 只读 | `get_preferences` / `get_statistics` | 直接执行 | 7-8 |
-| **写入** | `propose_event_changes` / `propose_todo_changes` | **不直接改数据**，批量生成 PendingChange | 4 |
-| 交互 | `ask_user`（澄清提问，带选项/表单定义） | 暂停循环，等用户在 UI 上回答 | 5 |
+| 只读 | `query_events` / `query_todos` | 直接执行，结果回给模型 | ✅ 阶段 3 |
+| 只读 | `check_time_conflicts` | 冲突检测 + 返回**算法算出的**替代空闲时段 | ✅ 阶段 5 |
+| 交互 | `ask_user`（结构化澄清问题 + 选项） | SSE 推 ask_user 事件渲染可点选卡片；本轮结束，等用户下一条消息 | ✅ 阶段 5 |
+| **写入** | `propose_event_changes` / `propose_todo_changes` | **不直接改数据**，批量生成 PendingChange；结果自动附带冲突信息 | ✅ 阶段 4 |
+| 只读 | `scan_free_slots`（空闲扫描） | 直接执行 | 阶段 7 |
+| 只读 | `get_preferences` / `get_statistics` | 直接执行 | 阶段 7-8 |
 
-这个「读写分离」的工具设计是整个产品安全性的基石：模型无论多自信，写操作都停在预览态，由人做最终决定（Human-in-the-loop）。
+这个「读写分离」的工具设计是整个产品安全性的基石：模型无论多自信，写操作都停在预览态，由人做最终决定（Human-in-the-loop；自动模式下也是系统代接受，记录可撤销）。
+
+冲突防护是**双保险**（阶段 5）：提示词要求写入前先调 `check_time_conflicts`，冲突时把选择权交给用户（替代时段/保持重叠/另定）；即使模型跳过了预检，`propose_*` 的结果里也会自动附上冲突详情与提示（conflict_hint），逼模型如实转告。替代时段由确定性算法计算（占用区间合并→扫空隙→按距离排序），不让模型编时间。
 
 ### 6.3 Human-in-the-loop：PendingChange 状态机（阶段 4 已实现）
 
@@ -220,7 +223,7 @@ Agent 一轮回复可能持续几秒到几十秒（含多次工具调用），�
 - SSE 就是普通 HTTP 响应（`text/event-stream`），FastAPI 原生支持、Vite proxy/Nginx 直接可转、浏览器 EventSource 自带断线重连；
 - WebSocket 的双向能力这里用不上，还要额外处理连接管理。
 
-自定义事件类型（阶段 3 定义）：`message_delta`（文本增量）、`tool_call`（工具调用开始/结束，前端显示"正在查询日历…"）、`changes_proposed`（生成了新预览，日历刷新）、`ask_user`（渲染澄清表单）、`done` / `error`。
+SSE 事件类型全集：`conversation`（会话就绪，前端保存 id）、`message_delta`（文本增量逐字渲染）、`tool_call`（工具调用 start/end + 人类可读摘要）、`changes_proposed`（生成待确认变更，确认模式）、`changes_applied`（已自动应用，自动模式）、`ask_user`（澄清问题 + 可点选选项）、`done` / `error`。
 
 ## 7. LLM 接入层（通义千问）
 
