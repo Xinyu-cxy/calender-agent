@@ -16,6 +16,7 @@ class EventCreate(BaseModel):
     # ge=1：自增 id 从 1 起，0 不是合法引用（LLM 爱拿 0 当"无"，见 changes._clean_fk_id）
     category_id: int | None = Field(default=None, ge=1)
     series_id: int | None = Field(default=None, ge=1)
+    plan_task: str | None = Field(default=None, max_length=200)  # AI 学习规划批次标记
 
     @model_validator(mode="after")
     def _check_time_range(self) -> "EventCreate":
@@ -35,6 +36,7 @@ class EventUpdate(BaseModel):
     location: str | None = Field(default=None, max_length=200)
     category_id: int | None = Field(default=None, ge=1)
     series_id: int | None = Field(default=None, ge=1)
+    plan_task: str | None = Field(default=None, max_length=200)
 
 
 class EventRead(BaseModel):
@@ -49,6 +51,7 @@ class EventRead(BaseModel):
     category_id: int | None
     series_id: int | None
     source: str
+    plan_task: str | None = None
     created_at: datetime
     updated_at: datetime
     category: CategoryRead | None = None  # 嵌套分类，前端省去二次请求

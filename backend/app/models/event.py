@@ -52,6 +52,10 @@ class Event(Base):
         ForeignKey("event_series.id", ondelete="SET NULL"), nullable=True, index=True
     )
     source: Mapped[str] = mapped_column(String(20), default="manual")  # manual | agent
+    # AI 学习规划批次标记（阶段 7/8）：由 propose_study_plan / propose_reschedule 写入，
+    # 值为任务名。动态重排只针对 plan_task 非空的日程——课表导入（series）和
+    # 普通 AI 提议（会议等）虽同为 source=agent，但绝不会被自动顺延。
+    plan_task: Mapped[str | None] = mapped_column(String(200), nullable=True)
     created_at: Mapped[datetime] = mapped_column(default=local_now)
     updated_at: Mapped[datetime] = mapped_column(default=local_now, onupdate=local_now)
 

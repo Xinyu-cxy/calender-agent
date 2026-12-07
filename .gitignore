@@ -15,9 +15,11 @@ __pycache__/
 node_modules/
 dist/
 
-# ---- 数据库文件 ----
+# ---- 数据库与运行时数据（上传文件/示例图片等，绝不入库）----
 *.db
 *.sqlite3
+backend/data/*
+!backend/data/.gitkeep
 
 # ---- 日志 ----
 *.log

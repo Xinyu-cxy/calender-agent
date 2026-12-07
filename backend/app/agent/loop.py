@@ -80,6 +80,11 @@ def _summarize(tool_name: str, result_json: str) -> str:
         return f"找到 {data.get('count', 0)} 段空闲（共 {data.get('total_minutes', 0)} 分钟）"
     if tool_name == "get_preferences":
         return "已读取学习偏好"
+    if tool_name == "get_statistics":
+        return (
+            f"统计完成：{data.get('event_count', 0)} 条日程，"
+            f"共 {data.get('total_busy_minutes', 0)} 分钟"
+        )
     if tool_name == "propose_series_events":
         if data.get("instance_count"):
             return f"生成课表预览（{data['instance_count']} 节课），待用户确认"
@@ -89,6 +94,13 @@ def _summarize(tool_name: str, result_json: str) -> str:
             f"空闲不足未生成计划（可排 {data.get('planned_minutes', 0)} / "
             f"需 {data.get('total_minutes', 0)} 分钟）"
         )
+    if tool_name == "propose_reschedule":
+        if data.get("feasible") is False and not data.get("change_ids"):
+            return "空闲不足，未生成重排方案"
+        if data.get("change_ids"):
+            groups = data.get("groups") or []
+            n_new = sum(g.get("new_blocks", 0) for g in groups)
+            return f"生成重排方案（{n_new} 个新学习块），待用户确认"
     if tool_name.startswith("propose_"):
         if data.get("auto_applied"):
             return f"已自动应用 {data.get('proposed', 0)} 条变更（可撤销）"

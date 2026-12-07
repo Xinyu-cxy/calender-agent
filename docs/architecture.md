@@ -1,6 +1,6 @@
 # 系统架构设计
 
-> 本文档随阶段推进持续修订。当前对应进度：**阶段 7（DDL 智能学习规划上线：PDF 解析 + 偏好模型 + 确定性排期，真实 Qwen 验收通过）**。
+> 本文档随阶段推进持续修订。当前对应进度：**阶段 8 完成，0-8 主线全部交付**（动态重排 + 统计复盘经真实 Qwen 验收）。后续候选方向见 development-plan.md。
 > 面向读者的双重目标：① 作为开发的架构契约；② 作为 Agent 开发的学习材料（重点章节是第 6 节）。
 
 ## 1. 系统总览
@@ -131,7 +131,7 @@ erDiagram
 | 实体 | 关键字段 | 状态 |
 |---|---|---|
 | Category | name（同用户唯一）、color（#RRGGBB）——用户自建，不预置、无图标 | ✅ 阶段 1 |
-| Event | title、start_at、end_at（CHECK: end>start）、description、location、category_id、series_id、source(manual/agent) | ✅ 阶段 1 |
+| Event | title、start_at、end_at（CHECK: end>start）、description、location、category_id、series_id、source(manual/agent)、plan_task（AI 学习规划批次标记，动态重排只认它） | ✅ 阶段 1 |
 | EventSeries | name、description —— 一批重复日程（如整学期课表），支持整组撤销 | ✅ 阶段 1 |
 | Todo | title、due_at、status(pending/done)、estimate_minutes、source —— 按用户反馈不设优先级/分类 | ✅ 阶段 1 |
 | Conversation / Message | Agent 对话历史（即 LLM 的「记忆」），完整转录含工具调用与结果；user 消息可带 image_ids_json | ✅ 阶段 3/6 |
@@ -192,7 +192,8 @@ erDiagram
 | **写入** | `propose_series_events`（课表批量） | 后端**确定性展开**整学期实例，整组存为一条 PendingChange(entity_type='series')，一次确认/一次撤销 | ✅ 阶段 6 |
 | **写入** | `propose_preferences` | 偏好修改同样走 PendingChange（确认生效、可撤销） | ✅ 阶段 7 |
 | **写入** | `propose_study_plan` | 确定性排期算法切学习块，批量生成 event 类 PendingChange；容量不足 feasible=false 不硬塞 | ✅ 阶段 7 |
-| 只读 | `get_statistics` | 直接执行 | 阶段 8 |
+| **写入** | `propose_reschedule` | 动态重排：按 `plan_task` 标记定位 AI 学习块，删旧建新一批变更原子生效；DDL 沿用原计划 | ✅ 阶段 8 |
+| 只读 | `get_statistics` | 时长聚合/每日空闲/待办统计——数字全部确定性计算，模型只转述 | ✅ 阶段 8 |
 
 **混合规划模式**（阶段 7 引入，后续规划类功能沿用）：模型负责**语义判断**（这份作业大概要多少分钟、这个截图是课表还是通知），确定性算法负责**约束求解**（学习块排在哪个空隙、切多长、单双周怎么展开）。两者以工具为界：模型给参数，算法给结果，模型把结果说成人话。容量不足时算法返回 `feasible=false`，模型必须如实告知并给建议——**宁可承认排不下，不许硬塞或撒谎**。
 

@@ -77,7 +77,8 @@ Docker 全栈：根目录 `docker compose up -d --build`，访问 http://localho
 - [x] 阶段 5：澄清追问（ask_user）+ 冲突预警（check_time_conflicts + 替代时段算法）+ Todo 智能拆解，真实验收通过（2026-12-05）
 - [x] 阶段 6：多模态截图导入——analyze_image（qwen-vl）+ propose_series_events（后端确定性展开课表）+ 图片上传，真实验收通过（2026-12-06）
 - [x] 阶段 7：DDL 智能学习规划——PDF 解析、UserPreference 偏好模型（走 PendingChange）、确定性排期算法，真实验收通过（2026-12-07）
-- [ ] 阶段 8：动态重排 + 自然语言复盘统计 ← 下一步
+- [x] 阶段 8：动态重排（propose_reschedule，只动 plan_task 标记的学习块）+ 统计复盘（get_statistics），真实验收通过（2026-12-08）——**主线 0-8 全部完成**
+- [ ] 后续：按需迭代（前端体验/推送/企微/多用户，见 development-plan.md「🏁」节）
 
 ## 规划与偏好约定（阶段 7 起生效）
 
@@ -85,6 +86,7 @@ Docker 全栈：根目录 `docker compose up -d --build`，访问 http://localho
 - 偏好修改必须走 propose_preferences → PendingChange（entity_type='preference'），没有直写接口；GET /api/preferences 只读
 - 附件通道（ChatRequest.image_ids）对图片和 PDF 通用；转录注记按 content_type 指路 analyze_image / analyze_document
 - 自动化脚本调用 accept-all 必须显式传 ids（真实教训：空 ids 会把用户所有 pending 变更一并接受）
+- 动态重排（阶段 8）：只重排 `Event.plan_task` 非空的 AI 学习块——课表导入（series）与普通 AI 提议虽同为 source=agent 也不许动；重排变更 = 删旧+建新一批，引导用户「全部接受」保持原子性；统计数字一律出自 services/statistics.py，模型只转述
 
 ## 多模态与批量变更约定（阶段 6 起生效）
 

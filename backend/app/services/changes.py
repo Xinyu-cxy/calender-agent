@@ -12,7 +12,8 @@ Human-in-the-loop 的服务层实现，两个关键设计：
 （复用 EventCreate/TodoCreate 契约），AI 没有特权。
 """
 import json
-from datetime import datetime
+import re
+from datetime import datetime, time, timedelta
 
 from pydantic import ValidationError
 from sqlalchemy import select
@@ -30,8 +31,11 @@ from app.services import planning as planning_service
 from app.services import preferences as preferences_service
 from app.services import series as series_service
 
-# 各实体允许 AI 提议的字段白名单（series_id 等内部字段不开放给工具层）
-EVENT_CREATE_FIELDS = ("title", "description", "location", "start_at", "end_at", "category_id")
+# 各实体允许 AI 提议的字段白名单（series_id 等内部字段不开放给工具层；
+# plan_task 仅由 propose_study_plan/propose_reschedule 内部写入）
+EVENT_CREATE_FIELDS = (
+    "title", "description", "location", "start_at", "end_at", "category_id", "plan_task",
+)
 EVENT_UPDATE_FIELDS = EVENT_CREATE_FIELDS
 TODO_CREATE_FIELDS = ("title", "description", "due_at", "estimate_minutes", "status")
 TODO_UPDATE_FIELDS = TODO_CREATE_FIELDS
@@ -99,6 +103,7 @@ def _event_to_dict(e: Event) -> dict:
             else None
         ),
         "source": e.source,
+        "plan_task": e.plan_task,
     }
 
 
@@ -448,6 +453,7 @@ def propose_study_plan(db: Session, args: dict, conversation_id: int | None = No
             "location": "",
             "start_at": b["start_at"],
             "end_at": b["end_at"],
+            "plan_task": task_title,  # 规划批次标记：动态重排只认带此标记的日程
         })
         change = PendingChange(
             entity_type="event", operation="create",
@@ -467,6 +473,149 @@ def propose_study_plan(db: Session, args: dict, conversation_id: int | None = No
         "total_minutes": total_minutes,
         "plan_blocks": blocks,
         "note": f"已生成 {len(created)} 个学习块预览，提醒用户确认（可全部接受）",
+    }
+
+
+# 动态重排（阶段 8）：从学习块标题剥离「（i/n）」编号得到任务名
+_BLOCK_SUFFIX_RE = re.compile(r"（\d+/\d+）$")
+# 从学习块描述解析原始截止时间："... · 截止 12-14 23:00"
+_DEADLINE_RE = re.compile(r"截止 (\d{2})-(\d{2}) (\d{2}):(\d{2})")
+
+
+def _resolve_reschedule_deadline(
+    raw, events: list[Event], target_date
+) -> datetime:
+    """重排截止时间的解析优先级：显式参数 > 学习块描述里的原 DDL > 目标日 +7 天。"""
+    if raw:
+        try:
+            return datetime.fromisoformat(str(raw))
+        except ValueError:
+            pass
+    for e in events:
+        m = _DEADLINE_RE.search(e.description or "")
+        if m:
+            month, day, hh, mm = (int(x) for x in m.groups())
+            try:
+                deadline = datetime(target_date.year, month, day, hh, mm)
+            except ValueError:
+                continue
+            if deadline < datetime.combine(target_date, time.min):
+                deadline = datetime(target_date.year + 1, month, day, hh, mm)  # 跨年
+            return deadline
+    return datetime.combine(target_date + timedelta(days=7), time(23, 59))
+
+
+def propose_reschedule(db: Session, args: dict, conversation_id: int | None = None) -> dict:
+    """动态重排（"今天没完成，一键顺延"）。
+
+    只重排带 plan_task 标记的 AI 学习块（课表导入、手动日程、普通 AI 提议一律不动）。
+    生成一批 PendingChange：删除旧块 + 创建新块（重新走确定性排期，
+    仍遵守睡眠/午休/每日上限偏好），用户「全部接受」原子生效。
+    按 plan_task 分组分别规划——每个任务保住自己的 DDL。
+    """
+    raw_date = args.get("date")
+    try:
+        target_date = (
+            datetime.fromisoformat(str(raw_date)).date() if raw_date else local_now().date()
+        )
+    except ValueError:
+        return {"proposed": 0, "change_ids": [], "feasible": False,
+                "errors": [{"index": 0, "error": "date 格式应为 YYYY-MM-DD"}]}
+
+    title_filter = str(args.get("title_filter") or "").strip() or None
+    day_start = datetime.combine(target_date, time.min)
+    day_end = day_start + timedelta(days=1)
+    stmt = (
+        select(Event)
+        .where(Event.start_at >= day_start, Event.start_at < day_end, Event.plan_task.isnot(None))
+        .order_by(Event.start_at)
+    )
+    targets = list(db.scalars(stmt))
+    if title_filter:
+        targets = [e for e in targets if title_filter in (e.plan_task or "")]
+    if not targets:
+        return {
+            "proposed": 0, "change_ids": [], "feasible": False,
+            "errors": [{"index": 0, "error": (
+                f"{target_date} 没有可重排的 AI 学习计划块"
+                "（仅 plan_task 标记的学习块可顺延，课表/手动日程不受影响）"
+            )}],
+        }
+
+    # 按任务分组，各自解析 DDL、各自规划（已知限制：多任务组之间的新块互不感知，
+    # 极端情况下可能互相重叠；单任务是主流场景，多任务重叠由确认预览兜底）
+    groups: dict[str, list[Event]] = {}
+    for e in targets:
+        groups.setdefault(e.plan_task or e.title, []).append(e)
+
+    created: list[PendingChange] = []
+    group_reports = []
+    any_infeasible = False
+    for task, evs in groups.items():
+        total_minutes = sum(int((e.end_at - e.start_at).total_seconds() // 60) for e in evs)
+        deadline = _resolve_reschedule_deadline(args.get("deadline"), evs, target_date)
+        plan = planning_service.compute_study_plan(
+            db, total_minutes=total_minutes, deadline=deadline
+        )
+        if not plan["feasible"]:
+            any_infeasible = True
+            group_reports.append({
+                "task": task, "minutes": total_minutes, "feasible": False,
+                "capacity_minutes": plan.get("capacity_minutes", 0),
+                "deadline": deadline.isoformat(timespec="seconds"),
+            })
+            continue
+        blocks = plan["blocks"]
+        n = len(blocks)
+        for e in evs:
+            created.append(PendingChange(
+                entity_type="event", operation="delete", entity_id=e.id,
+                payload="{}", conversation_id=conversation_id,
+            ))
+        for i, b in enumerate(blocks):
+            payload = _validate_event_payload({
+                "title": f"{_BLOCK_SUFFIX_RE.sub('', task)}（{i + 1}/{n}）",
+                "description": (
+                    f"AI 重排 {i + 1}/{n} · 共 {total_minutes} 分钟"
+                    f" · 截止 {deadline:%m-%d %H:%M}"
+                ),
+                "location": "",
+                "start_at": b["start_at"],
+                "end_at": b["end_at"],
+                "plan_task": task,
+            })
+            created.append(PendingChange(
+                entity_type="event", operation="create",
+                payload=json.dumps(payload, ensure_ascii=False),
+                conversation_id=conversation_id,
+            ))
+        group_reports.append({
+            "task": task, "minutes": total_minutes, "feasible": True,
+            "old_blocks": len(evs), "new_blocks": n,
+            "deadline": deadline.isoformat(timespec="seconds"),
+        })
+
+    if not created:
+        return {
+            "proposed": 0, "change_ids": [], "feasible": False, "groups": group_reports,
+            "errors": [{"index": 0, "error": "所有任务在原 DDL 前都排不下"}],
+            "note": "未生成任何变更。请如实告知用户容量缺口，建议延长 DDL / 减量 / 调整偏好。",
+        }
+
+    db.add_all(created)
+    db.commit()
+    for c in created:
+        db.refresh(c)
+    return {
+        "proposed": len(created),
+        "change_ids": [c.id for c in created],
+        "errors": [],
+        "feasible": not any_infeasible,
+        "groups": group_reports,
+        "note": (
+            "旧块删除 + 新块创建已全部存为预览，提醒用户「全部接受」原子生效"
+            "（部分接受会破坏计划完整性）"
+        ),
     }
 
 
@@ -552,6 +701,7 @@ def _apply_event_change(db: Session, change: PendingChange, payload: dict) -> No
             start_at=_parse_dt(data["start_at"]),
             end_at=_parse_dt(data["end_at"]),
             category_id=data.get("category_id"),
+            plan_task=data.get("plan_task"),
             source="agent",  # 来源标记：AI 提议并经用户确认
         )
         db.add(event)
@@ -742,6 +892,7 @@ def _undo_event_change(db: Session, change: PendingChange) -> None:
                 start_at=_parse_dt(snap["start_at"]),
                 end_at=_parse_dt(snap["end_at"]),
                 category_id=snap.get("category_id"),
+                plan_task=snap.get("plan_task"),
                 source=snap.get("source", "agent"),
             )
         )

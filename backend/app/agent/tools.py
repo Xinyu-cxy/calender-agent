@@ -29,6 +29,7 @@ from app.services import documents as documents_service
 from app.services import events as events_service
 from app.services import planning as planning_service
 from app.services import preferences as preferences_service
+from app.services import statistics as statistics_service
 from app.services import todos as todos_service
 from app.services import uploads as uploads_service
 
@@ -191,6 +192,30 @@ TOOLS_SCHEMA: list[dict] = [
                 "固定占用窗口如午休）。用户询问或你想确认偏好时调用。"
             ),
             "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_statistics",
+            "description": (
+                "统计复盘：聚合时间范围内的日程时长（按分类/按天/按来源）、"
+                "每日空闲分钟数（遵守睡眠偏好口径）、待办完成情况，可按关键词过滤。"
+                "凡「花了多少时间」「哪天最闲」「完成了几件事」类问题必须调用本工具，"
+                "回答中的数字必须原样引用工具结果，严禁心算。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "start": {"type": "string", "description": f"统计开始时间，{_TIME_FMT}"},
+                    "end": {"type": "string", "description": f"统计结束时间，{_TIME_FMT}"},
+                    "keyword": {
+                        "type": "string",
+                        "description": "只统计标题/备注包含该关键词的日程（可选，如「作业」）",
+                    },
+                },
+                "required": ["start", "end"],
+            },
         },
     },
     {
@@ -395,6 +420,37 @@ TOOLS_SCHEMA: list[dict] = [
     {
         "type": "function",
         "function": {
+            "name": "propose_reschedule",
+            "description": (
+                "动态重排（用户说「今天没完成/顺延一下/重新安排」时使用）："
+                "把指定日期的 AI 学习块整体顺延到之后的空闲时间，保证在原 DDL 前完成。"
+                "只动 AI 规划的学习块，课表和用户手动日程不受影响。"
+                "生成一批待确认变更（删旧块+建新块），提醒用户「全部接受」原子生效；"
+                "排不下时返回 feasible=false，如实告知并给建议。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "date": {
+                        "type": "string",
+                        "description": "重排哪一天的学习块，YYYY-MM-DD；不传默认今天",
+                    },
+                    "deadline": {
+                        "type": "string",
+                        "description": "最终截止时间（可选）；不传则自动沿用原计划的 DDL",
+                    },
+                    "title_filter": {
+                        "type": "string",
+                        "description": "只重排任务名含该关键词的学习块（可选）",
+                    },
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "propose_todo_changes",
             "description": (
                 "提议一批待办变更（新建/修改/删除/标记完成）。同样只生成【待确认预览】，"
@@ -427,6 +483,7 @@ def _fmt_event(e: Event) -> dict:
         "end": e.end_at.strftime("%H:%M"),
         "location": e.location or None,
         "category": e.category.name if e.category else None,
+        "plan_task": e.plan_task,  # 非空 = AI 学习块（可被 propose_reschedule 重排）
     }
 
 
@@ -512,6 +569,14 @@ def _get_preferences(db: Session, args: dict, context: dict | None = None) -> st
     return json.dumps(
         preferences_service.to_dict(preferences_service.get_preferences(db)), ensure_ascii=False
     )
+
+
+def _get_statistics(db: Session, args: dict, context: dict | None = None) -> str:
+    start = datetime.fromisoformat(args["start"])
+    end = datetime.fromisoformat(args["end"])
+    keyword = args.get("keyword") or None
+    stats = statistics_service.compute_statistics(db, start, end, keyword=keyword)
+    return json.dumps(stats, ensure_ascii=False)
 
 
 def _check_time_conflicts(db: Session, args: dict, context: dict | None = None) -> str:
@@ -604,6 +669,13 @@ def _propose_study_plan(db: Session, args: dict, context: dict | None = None) ->
     return json.dumps(result, ensure_ascii=False)
 
 
+def _propose_reschedule(db: Session, args: dict, context: dict | None = None) -> str:
+    result = changes_service.propose_reschedule(
+        db, args, conversation_id=(context or {}).get("conversation_id")
+    )
+    return json.dumps(result, ensure_ascii=False)
+
+
 _REGISTRY = {
     "query_events": _query_events,
     "query_todos": _query_todos,
@@ -611,6 +683,7 @@ _REGISTRY = {
     "analyze_document": _analyze_document,
     "scan_free_slots": _scan_free_slots,
     "get_preferences": _get_preferences,
+    "get_statistics": _get_statistics,
     "check_time_conflicts": _check_time_conflicts,
     "ask_user": _ask_user,
     "propose_event_changes": _propose_event_changes,
@@ -618,6 +691,7 @@ _REGISTRY = {
     "propose_series_events": _propose_series_events,
     "propose_preferences": _propose_preferences,
     "propose_study_plan": _propose_study_plan,
+    "propose_reschedule": _propose_reschedule,
 }
 
 

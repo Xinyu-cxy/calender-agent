@@ -22,12 +22,14 @@ export const TOOL_LABELS: Record<string, string> = {
   scan_free_slots: '扫描空闲时间',
   get_preferences: '读取学习偏好',
   check_time_conflicts: '检查时间冲突',
+  get_statistics: '统计分析',
   ask_user: '向你提问',
   propose_event_changes: '提议日程变更',
   propose_todo_changes: '提议待办变更',
   propose_series_events: '提议课表批量导入',
   propose_preferences: '提议更新学习偏好',
   propose_study_plan: '生成学习计划',
+  propose_reschedule: '提议顺延重排',
   auto_apply: '自动应用',
 }
 

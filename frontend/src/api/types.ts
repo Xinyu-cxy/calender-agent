@@ -28,6 +28,7 @@ export interface CalendarEvent {
   category_id: number | null
   series_id: number | null
   source: 'manual' | 'agent'
+  plan_task?: string | null // 非空 = AI 学习规划块（可被动态重排）
   created_at: string
   updated_at: string
   category: Category | null
@@ -115,6 +116,7 @@ export interface ChangePayload {
   estimate_minutes?: number | null
   status?: string
   source?: string
+  plan_task?: string | null
   // series（课表批量）专有
   series_name?: string
   term_start?: string
