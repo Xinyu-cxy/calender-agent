@@ -27,12 +27,15 @@ export function fmtRange(startIso: string, endIso: string): string {
   return `${fmtDay(startIso)} ${fmtHM(startIso)}–${endPart}`
 }
 
-/** 一行标题：新建日程「会议」 / 修改日程「评审」 / 删除待办「买牛奶」 / 新建课表「…」（共 N 节） */
+/** 一行标题：新建日程「会议」 / 修改日程「评审」 / 删除待办「买牛奶」 / 新建课表 / 更新学习偏好 */
 export function describeChange(c: PendingChangeDTO): string {
   if (c.entity_type === 'series') {
     const name = c.payload.series_name ?? '课表'
     const n = c.payload.instance_count ?? c.preview_events?.length ?? 0
     return `新建课表「${name}」（共 ${n} 节课）`
+  }
+  if (c.entity_type === 'preference') {
+    return '更新学习偏好'
   }
   const entityZh = c.entity_type === 'event' ? '日程' : '待办'
   const opZh = c.operation === 'create' ? '新建' : c.operation === 'update' ? '修改' : '删除'
@@ -47,13 +50,54 @@ export interface DiffLine {
   after?: string
 }
 
-/** update 类变更的字段级 Diff（before → after）；series 显示学期范围。 */
+/** 偏好字段的中文名（Diff 行标签） */
+const PREF_LABELS: Record<string, string> = {
+  sleep_start: '最晚学习',
+  sleep_end: '最早学习',
+  daily_max_minutes: '每日上限(分)',
+  weekend_max_minutes: '周末上限(分)',
+  block_min_minutes: '块最短(分)',
+  block_max_minutes: '块最长(分)',
+  busy_windows: '固定占用',
+  notes: '备注',
+}
+
+function fmtPrefValue(key: string, v: unknown): string {
+  if (v === null || v === undefined) return '—'
+  if (key === 'busy_windows' && Array.isArray(v)) {
+    if (v.length === 0) return '无'
+    return v
+      .map((w) => {
+        const win = w as { start?: string; end?: string; label?: string }
+        return `${win.start ?? '?'}-${win.end ?? '?'}${win.label ? `(${win.label})` : ''}`
+      })
+      .join('、')
+  }
+  return String(v)
+}
+
+/** update 类变更的字段级 Diff（before → after）；series 显示学期范围；preference 显示偏好变化。 */
 export function diffLines(c: PendingChangeDTO): DiffLine[] {
   if (c.entity_type === 'series') {
     const p = c.payload
     const lines: DiffLine[] = []
     if (p.term_start && p.term_end) {
       lines.push({ label: '学期', after: `${p.term_start} ~ ${p.term_end}` })
+    }
+    return lines
+  }
+  if (c.entity_type === 'preference') {
+    const lines: DiffLine[] = []
+    const snap = (c.entity_snapshot ?? {}) as Record<string, unknown>
+    for (const key of Object.keys(PREF_LABELS)) {
+      const after = (c.payload as Record<string, unknown>)[key]
+      if (after === undefined) continue
+      const before = snap[key]
+      const beforeText = fmtPrefValue(key, before)
+      const afterText = fmtPrefValue(key, after)
+      if (beforeText !== afterText) {
+        lines.push({ label: PREF_LABELS[key], before: beforeText, after: afterText })
+      }
     }
     return lines
   }

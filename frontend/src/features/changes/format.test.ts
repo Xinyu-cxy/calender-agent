@@ -110,6 +110,25 @@ describe('series 变更', () => {
   })
 })
 
+describe('preference 变更', () => {
+  it('描述与字段级 Diff', () => {
+    const c = change({
+      entity_type: 'preference',
+      operation: 'update',
+      payload: {
+        sleep_start: '22:30',
+        busy_windows: [{ start: '12:00', end: '14:00', label: '午休' }],
+      },
+      entity_snapshot: { sleep_start: '23:00', busy_windows: [] },
+    })
+    expect(describeChange(c)).toBe('更新学习偏好')
+    expect(diffLines(c)).toEqual([
+      { label: '最晚学习', before: '23:00', after: '22:30' },
+      { label: '固定占用', before: '无', after: '12:00-14:00(午休)' },
+    ])
+  })
+})
+
 describe('ghostRange', () => {
   it('create 用 payload 定位', () => {
     const r = ghostRange(

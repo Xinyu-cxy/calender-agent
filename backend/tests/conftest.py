@@ -80,3 +80,12 @@ def category_id(client: TestClient) -> int:
     resp = client.post("/api/categories", json={"name": "学习", "color": "#10b981"})
     assert resp.status_code == 201, resp.text
     return resp.json()["id"]
+
+
+@pytest.fixture()
+def uploads_tmp(tmp_path, monkeypatch):
+    """把上传目录指到 pytest 临时目录，测试不污染开发数据。"""
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "uploads_dir", str(tmp_path))
+    return tmp_path

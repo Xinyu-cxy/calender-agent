@@ -14,6 +14,8 @@ dependencies = [
     "openai>=1.60.0",
     # FastAPI 处理 multipart 文件上传所需
     "python-multipart>=0.0.9",
+    # PDF 文本/页数提取（阶段 7 作业解析）
+    "pypdf>=4.0.0",
 ]
 
 [project.optional-dependencies]
@@ -23,6 +25,8 @@ dev = [
     "ruff>=0.5.0",
     # 生成多模态测试/演示用示例图片（scripts/make_sample_images.py）
     "pillow>=10.0.0",
+    # 生成演示用作业 PDF（scripts/make_sample_pdf.py）
+    "fpdf2>=2.7.0",
 ]
 
 [build-system]

@@ -76,8 +76,15 @@ Docker 全栈：根目录 `docker compose up -d --build`，访问 http://localho
 - [x] 阶段 4：人机协同确认——PendingChange 状态机 + propose 工具 + 预览块/Diff/批量事务/撤销，真实联调通过（2026-12-05）
 - [x] 阶段 5：澄清追问（ask_user）+ 冲突预警（check_time_conflicts + 替代时段算法）+ Todo 智能拆解，真实验收通过（2026-12-05）
 - [x] 阶段 6：多模态截图导入——analyze_image（qwen-vl）+ propose_series_events（后端确定性展开课表）+ 图片上传，真实验收通过（2026-12-06）
-- [ ] 阶段 7：DDL 智能学习规划（PDF 解析 + 空闲扫描 + 偏好模型）← 下一步
-- [ ] 阶段 8：见 docs/development-plan.md
+- [x] 阶段 7：DDL 智能学习规划——PDF 解析、UserPreference 偏好模型（走 PendingChange）、确定性排期算法，真实验收通过（2026-12-07）
+- [ ] 阶段 8：动态重排 + 自然语言复盘统计 ← 下一步
+
+## 规划与偏好约定（阶段 7 起生效）
+
+- 混合规划铁律：模型只做语义判断（估算耗时/判断图片类型），排期/展开/统计一律确定性算法（services/planning.py、services/series.py）；算法容量不足返回 feasible=false，模型必须如实转告
+- 偏好修改必须走 propose_preferences → PendingChange（entity_type='preference'），没有直写接口；GET /api/preferences 只读
+- 附件通道（ChatRequest.image_ids）对图片和 PDF 通用；转录注记按 content_type 指路 analyze_image / analyze_document
+- 自动化脚本调用 accept-all 必须显式传 ids（真实教训：空 ids 会把用户所有 pending 变更一并接受）
 
 ## 多模态与批量变更约定（阶段 6 起生效）
 

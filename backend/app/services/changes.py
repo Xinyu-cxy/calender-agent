@@ -22,9 +22,12 @@ from app.core.exceptions import BadRequestError, NotFoundError
 from app.db.session import local_now
 from app.models import Category, Event, EventSeries, PendingChange, Todo
 from app.schemas.event import EventCreate, EventUpdate
+from app.schemas.preference import PreferencePatch
 from app.schemas.series import SeriesProposePayload
 from app.schemas.todo import TodoCreate, TodoUpdate
 from app.services import conflicts as conflicts_service
+from app.services import planning as planning_service
+from app.services import preferences as preferences_service
 from app.services import series as series_service
 
 # 各实体允许 AI 提议的字段白名单（series_id 等内部字段不开放给工具层）
@@ -362,6 +365,111 @@ def propose_series(
     }
 
 
+def propose_preferences(db: Session, patch: dict, conversation_id: int | None = None) -> dict:
+    """提议更新学习偏好（一条 PendingChange，entity_type='preference'）。"""
+    try:
+        validated = PreferencePatch(**patch).model_dump(exclude_unset=True)
+    except ValidationError as exc:
+        return {
+            "proposed": 0,
+            "change_ids": [],
+            "errors": [{"index": 0, "error": f"参数校验失败: {exc.errors()[0]['msg']}"}],
+            "note": "偏好提议未生成",
+        }
+    if not validated:
+        return {
+            "proposed": 0,
+            "change_ids": [],
+            "errors": [{"index": 0, "error": "没有有效的偏好字段"}],
+            "note": "偏好提议未生成",
+        }
+    change = PendingChange(
+        entity_type="preference",
+        operation="update",
+        payload=json.dumps(validated, ensure_ascii=False),
+        conversation_id=conversation_id,
+    )
+    db.add(change)
+    db.commit()
+    db.refresh(change)
+    return {
+        "proposed": 1,
+        "change_ids": [change.id],
+        "errors": [],
+        "note": "偏好更新已存为待确认变更，用户确认后生效",
+    }
+
+
+def propose_study_plan(db: Session, args: dict, conversation_id: int | None = None) -> dict:
+    """DDL 学习规划：确定性排期后，把每个学习块批量存为 event 类 PendingChange。
+
+    模型只提供 task_title / total_minutes / deadline 三个判断结果，
+    具体排哪、切几块全部由 planning.compute_study_plan 计算（算法算、模型说）。
+    容量不足时不生成任何提议（feasible=false），由模型如实转告并给建议。
+    """
+    task_title = str(args.get("task_title") or "").strip()
+    if not task_title:
+        return {"proposed": 0, "change_ids": [], "feasible": False,
+                "errors": [{"index": 0, "error": "task_title 不能为空"}]}
+    total_minutes = args.get("total_minutes")
+    if not isinstance(total_minutes, int) or total_minutes < 15:
+        return {"proposed": 0, "change_ids": [], "feasible": False,
+                "errors": [{"index": 0, "error": "total_minutes 必须是 ≥15 的整数"}]}
+    try:
+        deadline = datetime.fromisoformat(str(args.get("deadline")))
+    except (TypeError, ValueError):
+        return {"proposed": 0, "change_ids": [], "feasible": False,
+                "errors": [{"index": 0, "error": "deadline 格式应为 YYYY-MM-DDTHH:MM:SS"}]}
+
+    plan = planning_service.compute_study_plan(db, total_minutes=total_minutes, deadline=deadline)
+    if not plan["feasible"]:
+        return {
+            "proposed": 0, "change_ids": [], "feasible": False,
+            "planned_minutes": plan.get("planned_minutes", 0),
+            "capacity_minutes": plan.get("capacity_minutes", 0),
+            "total_minutes": total_minutes,
+            "errors": [{"index": 0, "error": plan.get("error") or "截止时间前空闲时间不足"}],
+            "note": (
+                "未生成任何提议。请如实告知用户差距（容量 vs 需求），"
+                "并建议：延长截止时间 / 减少任务量 / 调整学习偏好。"
+            ),
+        }
+
+    blocks = plan["blocks"]
+    n = len(blocks)
+    created: list[PendingChange] = []
+    for i, b in enumerate(blocks):
+        payload = _validate_event_payload({
+            "title": f"{task_title}（{i + 1}/{n}）",
+            "description": (
+                f"AI 学习计划 {i + 1}/{n} · 共 {total_minutes} 分钟"
+                f" · 截止 {deadline:%m-%d %H:%M}"
+            ),
+            "location": "",
+            "start_at": b["start_at"],
+            "end_at": b["end_at"],
+        })
+        change = PendingChange(
+            entity_type="event", operation="create",
+            payload=json.dumps(payload, ensure_ascii=False),
+            conversation_id=conversation_id,
+        )
+        db.add(change)
+        created.append(change)
+    db.commit()
+    for c in created:
+        db.refresh(c)
+    return {
+        "proposed": len(created),
+        "change_ids": [c.id for c in created],
+        "errors": [],
+        "feasible": True,
+        "total_minutes": total_minutes,
+        "plan_blocks": blocks,
+        "note": f"已生成 {len(created)} 个学习块预览，提醒用户确认（可全部接受）",
+    }
+
+
 # ---------- 查询 ----------
 
 
@@ -397,7 +505,10 @@ def _change_to_read(db: Session, change: PendingChange) -> dict:
     + series 附展开后的预览实例。"""
     payload = json.loads(change.payload)
     snapshot = None
-    if change.operation in ("update", "delete") and change.entity_id is not None:
+    if change.entity_type == "preference":
+        # 偏好变更的 before 侧 = 当前偏好全量（payload 是 after 侧补丁）
+        snapshot = preferences_service.to_dict(preferences_service.get_preferences(db))
+    elif change.operation in ("update", "delete") and change.entity_id is not None:
         if change.entity_type == "event":
             entity = db.get(Event, change.entity_id)
             snapshot = _event_to_dict(entity) if entity else None
@@ -516,10 +627,28 @@ def _apply_change(db: Session, change: PendingChange) -> None:
         _apply_todo_change(db, change, payload)
     elif change.entity_type == "series":
         _apply_series_change(db, change, payload)
+    elif change.entity_type == "preference":
+        _apply_preference_change(db, change, payload)
     else:
         raise BadRequestError(f"变更 {change.id} 的实体类型未知: {change.entity_type}")
     change.status = "accepted"
     change.resolved_at = local_now()
+
+
+def _apply_preference_change(db: Session, change: PendingChange, payload: dict) -> None:
+    """应用偏好补丁：busy_windows（列表）落到 JSON 字符串列，其余直接 setattr。"""
+    if change.operation != "update":
+        raise BadRequestError(f"偏好变更 {change.id} 仅支持 update 操作")
+    prefs = preferences_service.get_preferences(db)
+    snap: dict = {}
+    for field, value in payload.items():
+        if field == "busy_windows":
+            snap["busy_windows_json"] = prefs.busy_windows_json
+            prefs.busy_windows_json = json.dumps(value, ensure_ascii=False)
+        elif hasattr(prefs, field):
+            snap[field] = getattr(prefs, field)
+            setattr(prefs, field, value)
+    change.before_snapshot = json.dumps(snap, ensure_ascii=False, default=str)
 
 
 def _apply_series_change(db: Session, change: PendingChange, payload: dict) -> None:
@@ -656,6 +785,15 @@ def _undo_series_change(db: Session, change: PendingChange) -> None:
     db.delete(series)
 
 
+def _undo_preference_change(db: Session, change: PendingChange) -> None:
+    before = json.loads(change.before_snapshot or "{}")
+    if not before:
+        raise BadRequestError(f"偏好变更 {change.id} 缺少快照，无法撤销")
+    prefs = preferences_service.get_preferences(db)
+    for field, value in before.items():
+        setattr(prefs, field, value)
+
+
 def undo_change(db: Session, change_id: int) -> dict:
     """撤销一条已接受的变更（accepted -> undone），逆向恢复数据。"""
     change = get_change(db, change_id)
@@ -665,6 +803,8 @@ def undo_change(db: Session, change_id: int) -> dict:
         _undo_event_change(db, change)
     elif change.entity_type == "series":
         _undo_series_change(db, change)
+    elif change.entity_type == "preference":
+        _undo_preference_change(db, change)
     else:
         _undo_todo_change(db, change)
     change.status = "undone"

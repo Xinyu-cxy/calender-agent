@@ -46,4 +46,4 @@ def list_conversations(db: Session = Depends(get_db)):
 @router.get("/conversations/{conversation_id}/messages", response_model=list[MessageRead])
 def list_messages(conversation_id: int, db: Session = Depends(get_db)):
     chat_service.get_conversation(db, conversation_id)  # 不存在则 404
-    return chat_service.list_messages(db, conversation_id)
+    return chat_service.list_messages_for_api(db, conversation_id)

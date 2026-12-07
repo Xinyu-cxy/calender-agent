@@ -7,7 +7,7 @@
 import type { ChatMessageDTO } from '../../api/types'
 
 export type ChatItem =
-  | { kind: 'user'; text: string; imageIds?: number[] }
+  | { kind: 'user'; text: string; imageIds?: number[]; files?: { id: number; filename: string }[] }
   | { kind: 'assistant'; text: string; streaming?: boolean }
   | { kind: 'tool'; name: string; status: 'start' | 'end'; summary?: string }
   | { kind: 'ask'; question: string; options: string[] }
@@ -18,11 +18,16 @@ export const TOOL_LABELS: Record<string, string> = {
   query_events: '查询日程',
   query_todos: '查询待办',
   analyze_image: '识别图片',
+  analyze_document: '解析文档',
+  scan_free_slots: '扫描空闲时间',
+  get_preferences: '读取学习偏好',
   check_time_conflicts: '检查时间冲突',
   ask_user: '向你提问',
   propose_event_changes: '提议日程变更',
   propose_todo_changes: '提议待办变更',
   propose_series_events: '提议课表批量导入',
+  propose_preferences: '提议更新学习偏好',
+  propose_study_plan: '生成学习计划',
   auto_apply: '自动应用',
 }
 
@@ -56,7 +61,16 @@ export function historyToItems(messages: ChatMessageDTO[]): ChatItem[] {
     if (m.role === 'user') {
       if (m.content || m.image_ids_json) {
         let imageIds: number[] | undefined
-        if (m.image_ids_json) {
+        let files: { id: number; filename: string }[] | undefined
+        if (m.attachments && m.attachments.length > 0) {
+          // 有附件元数据：按类型分流（图片渲染缩略图，PDF 渲染文件 chip）
+          imageIds = m.attachments
+            .filter((a) => a.content_type.startsWith('image/'))
+            .map((a) => a.id)
+          const pdfs = m.attachments.filter((a) => !a.content_type.startsWith('image/'))
+          files = pdfs.length > 0 ? pdfs.map((a) => ({ id: a.id, filename: a.filename })) : undefined
+        } else if (m.image_ids_json) {
+          // 兜底：旧消息只有 id 列表，按图片渲染
           try {
             const parsed: unknown = JSON.parse(m.image_ids_json)
             if (Array.isArray(parsed)) imageIds = parsed.map(Number).filter(Number.isFinite)
@@ -64,7 +78,12 @@ export function historyToItems(messages: ChatMessageDTO[]): ChatItem[] {
             // 坏数据当无图处理
           }
         }
-        items.push({ kind: 'user', text: m.content, imageIds })
+        items.push({
+          kind: 'user',
+          text: m.content,
+          imageIds: imageIds && imageIds.length > 0 ? imageIds : undefined,
+          files,
+        })
       }
     } else if (m.role === 'assistant') {
       // 带 tool_calls 的 assistant 消息没有可读文本，其信息由随后的 tool 消息呈现

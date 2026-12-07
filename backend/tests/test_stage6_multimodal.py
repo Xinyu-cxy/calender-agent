@@ -7,7 +7,6 @@ import base64
 import json
 from datetime import date
 
-import pytest
 from fastapi.testclient import TestClient
 
 import app.agent.loop as loop_module
@@ -23,14 +22,7 @@ PNG_1PX = base64.b64decode(
 )
 
 
-@pytest.fixture()
-def uploads_tmp(tmp_path, monkeypatch):
-    """把上传目录指到 pytest 临时目录，测试不污染开发数据。"""
-    from app.core.config import get_settings
-
-    monkeypatch.setattr(get_settings(), "uploads_dir", str(tmp_path))
-    return tmp_path
-
+# uploads_tmp 夹具在 conftest.py（test_planning.py 也用）
 
 # ---- 系列展开算法（纯函数，日期确定性计算）----
 
@@ -259,13 +251,21 @@ def test_chat_with_image_full_chain(client: TestClient, db_session, uploads_tmp,
 
 
 def test_llm_messages_replay_keeps_image_annotation(db_session):
-    """历史回放（下一轮对话）时，图片注记要能还原。"""
+    """历史回放（下一轮对话）时，附件注记要能还原并按类型指路工具。"""
+    from app.models import Upload
     from app.services import chat as chat_service
+
+    img = Upload(filename="课表.png", content_type="image/png", size_bytes=1, path="x.png")
+    doc = Upload(filename="作业.pdf", content_type="application/pdf", size_bytes=1, path="x.pdf")
+    db_session.add_all([img, doc])
+    db_session.commit()
 
     conv = chat_service.get_or_create_conversation(db_session, None, "hi")
     chat_service.add_message(
-        db_session, conv.id, "user", content="看看这张图", image_ids_json="[7]"
+        db_session, conv.id, "user", content="看看这些",
+        image_ids_json=f"[{img.id}, {doc.id}]",
     )
-    msgs = chat_service.to_llm_messages(chat_service.list_messages(db_session, conv.id))
+    msgs = chat_service.to_llm_messages(db_session, chat_service.list_messages(db_session, conv.id))
     assert "analyze_image" in msgs[0]["content"]
-    assert "7" in msgs[0]["content"]
+    assert "analyze_document" in msgs[0]["content"]  # PDF 指向文档工具
+    assert str(img.id) in msgs[0]["content"]

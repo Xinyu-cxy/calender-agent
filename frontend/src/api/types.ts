@@ -82,7 +82,8 @@ export interface ChatMessageDTO {
   content: string
   tool_calls_json: string | null
   tool_name: string | null
-  image_ids_json: string | null // user 消息附图 id 列表（JSON 数组字符串）
+  image_ids_json: string | null // user 消息附件 id 列表（JSON 数组字符串）
+  attachments?: AttachmentDTO[] | null // 附件元数据（图片/PDF），优先使用
   created_at: string
 }
 
@@ -95,12 +96,12 @@ export interface UploadDTO {
   created_at: string
 }
 
-/** 待确认变更（Human-in-the-loop，阶段 4；series 批量课表为阶段 6） */
-export type ChangeEntityType = 'event' | 'todo' | 'series'
+/** 待确认变更（Human-in-the-loop，阶段 4；series 批量课表为阶段 6；preference 偏好为阶段 7） */
+export type ChangeEntityType = 'event' | 'todo' | 'series' | 'preference'
 export type ChangeOperation = 'create' | 'update' | 'delete'
 export type ChangeStatus = 'pending' | 'accepted' | 'rejected' | 'undone'
 
-/** payload / entity_snapshot 的宽松字段集合（event/todo/series 字段混合，各取所需） */
+/** payload / entity_snapshot 的宽松字段集合（各实体字段混合，各取所需） */
 export interface ChangePayload {
   id?: number
   title?: string
@@ -119,6 +120,22 @@ export interface ChangePayload {
   term_start?: string
   term_end?: string
   instance_count?: number
+  // preference（学习偏好）专有
+  sleep_start?: string
+  sleep_end?: string
+  daily_max_minutes?: number
+  weekend_max_minutes?: number | null
+  block_min_minutes?: number
+  block_max_minutes?: number
+  busy_windows?: { start: string; end: string; label?: string }[]
+  notes?: string
+}
+
+/** 消息附件元数据（服务端解析好，前端按 content_type 渲染） */
+export interface AttachmentDTO {
+  id: number
+  filename: string
+  content_type: string
 }
 
 /** series 变更的后端实时展开预览（前端直接渲染，不重算日期） */

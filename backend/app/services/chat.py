@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import NotFoundError
-from app.models import Conversation, Message
+from app.models import Conversation, Message, Upload
 
 
 def get_conversation(db: Session, conversation_id: int) -> Conversation:
@@ -69,6 +69,34 @@ def list_messages(db: Session, conversation_id: int) -> list[Message]:
     )
 
 
+def list_messages_for_api(db: Session, conversation_id: int) -> list[dict]:
+    """API 用消息列表：在 ORM 字段基础上解析附件元数据（前端按类型渲染缩略图/文件 chip）。"""
+    out: list[dict] = []
+    for m in list_messages(db, conversation_id):
+        attachments = None
+        if m.image_ids_json:
+            try:
+                ids = json.loads(m.image_ids_json)
+            except json.JSONDecodeError:
+                ids = []
+            attachments = [
+                {"id": up.id, "filename": up.filename, "content_type": up.content_type}
+                for up in (db.get(Upload, uid) for uid in ids)
+                if up is not None
+            ] or None
+        out.append({
+            "id": m.id,
+            "role": m.role,
+            "content": m.content,
+            "tool_calls_json": m.tool_calls_json,
+            "tool_name": m.tool_name,
+            "image_ids_json": m.image_ids_json,
+            "attachments": attachments,
+            "created_at": m.created_at,
+        })
+    return out
+
+
 def list_conversations(db: Session) -> list[Conversation]:
     stmt = select(Conversation).order_by(
         Conversation.updated_at.desc(), Conversation.id.desc()
@@ -76,11 +104,12 @@ def list_conversations(db: Session) -> list[Conversation]:
     return list(db.scalars(stmt))
 
 
-def to_llm_messages(messages: list[Message]) -> list[dict]:
+def to_llm_messages(db: Session, messages: list[Message]) -> list[dict]:
     """把数据库转录还原为 OpenAI 格式消息列表（含工具调用/结果），供下一轮请求重发。
 
     这就是「LLM 的记忆」的实现：记忆 = 完整历史每次重发。
-    带图片的用户消息在文本后追加附件注记，让模型知道有图可分析（analyze_image）。
+    带附件的用户消息在文本后追加注记（区分图片/PDF，指明对应工具），
+    让模型知道有什么可读、该用哪个工具读。
     """
     out: list[dict] = []
     for m in messages:
@@ -92,10 +121,24 @@ def to_llm_messages(messages: list[Message]) -> list[dict]:
                 except json.JSONDecodeError:
                     ids = []
                 if ids:
-                    id_list = "、".join(str(i) for i in ids)
+                    parts = []
+                    for uid in ids:
+                        up = db.get(Upload, uid)
+                        if up is None:
+                            parts.append(f"attachment_id={uid}（文件已不存在）")
+                        elif up.content_type == "application/pdf":
+                            parts.append(
+                                f"attachment_id={uid}（PDF 文档「{up.filename}」，"
+                                f"调用 analyze_document 解析）"
+                            )
+                        else:
+                            parts.append(
+                                f"attachment_id={uid}（图片「{up.filename}」，"
+                                f"调用 analyze_image 识别）"
+                            )
                     content += (
-                        f"\n\n[用户随本条消息上传了 {len(ids)} 张图片，image_id={id_list}。"
-                        f"需要了解图片内容时调用 analyze_image 工具，每张图片调用一次。]"
+                        "\n\n[用户随本条消息上传了附件：" + "；".join(parts)
+                        + "。必须先调用对应工具获取内容再回答。]"
                     )
             out.append({"role": "user", "content": content})
         elif m.role == "assistant":

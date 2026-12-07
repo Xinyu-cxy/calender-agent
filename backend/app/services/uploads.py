@@ -8,12 +8,13 @@ from app.core.config import get_settings
 from app.core.exceptions import BadRequestError, NotFoundError
 from app.models import Upload
 
-# MIME -> 存储扩展名（白名单外的类型直接拒绝）
+# MIME -> 存储扩展名（白名单外的类型直接拒绝；阶段 7 起支持 PDF 作业文档）
 ALLOWED_IMAGE_TYPES = {
     "image/png": ".png",
     "image/jpeg": ".jpg",
     "image/webp": ".webp",
     "image/gif": ".gif",
+    "application/pdf": ".pdf",
 }
 
 # DashScope 对 base64 图片有 ~10MB 限制，留出编码膨胀余量
@@ -30,7 +31,7 @@ def save_upload(db: Session, *, filename: str, content_type: str, data: bytes) -
     ext = ALLOWED_IMAGE_TYPES.get(content_type)
     if ext is None:
         raise BadRequestError(
-            f"不支持的文件类型 {content_type or '未知'}，仅支持 PNG/JPEG/WebP/GIF 图片"
+            f"不支持的文件类型 {content_type or '未知'}，仅支持 PNG/JPEG/WebP/GIF 图片与 PDF"
         )
     if not data:
         raise BadRequestError("文件内容为空")

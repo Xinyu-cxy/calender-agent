@@ -25,7 +25,10 @@ from app.agent import vision
 from app.models import Event, Todo
 from app.services import changes as changes_service
 from app.services import conflicts as conflicts_service
+from app.services import documents as documents_service
 from app.services import events as events_service
+from app.services import planning as planning_service
+from app.services import preferences as preferences_service
 from app.services import todos as todos_service
 from app.services import uploads as uploads_service
 
@@ -141,6 +144,53 @@ TOOLS_SCHEMA: list[dict] = [
                 },
                 "required": ["image_id"],
             },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "analyze_document",
+            "description": (
+                "解析用户上传的 PDF 文档（作业/讲义/报告），返回确定性事实："
+                "页数、疑似题目数、文本摘录。你需要基于这些事实估算完成总耗时（分钟），"
+                "估算依据要向用户说明。PDF 附件必须先调用本工具。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "upload_id": {"type": "integer", "description": "附件 id（用户消息中给出）"},
+                },
+                "required": ["upload_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "scan_free_slots",
+            "description": (
+                "扫描时间范围内的空闲窗口（自动避开已有日程，并遵守用户的睡眠/午休等偏好）。"
+                "适合回答「我什么时候有空」「哪天最闲」，或排期前的前置检查。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "start": {"type": "string", "description": f"范围开始时间，{_TIME_FMT}"},
+                    "end": {"type": "string", "description": f"范围结束时间，{_TIME_FMT}"},
+                },
+                "required": ["start", "end"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_preferences",
+            "description": (
+                "读取用户当前的学习偏好（睡眠时间、每日学习上限、学习块时长范围、"
+                "固定占用窗口如午休）。用户询问或你想确认偏好时调用。"
+            ),
+            "parameters": {"type": "object", "properties": {}, "required": []},
         },
     },
     {
@@ -267,6 +317,84 @@ TOOLS_SCHEMA: list[dict] = [
     {
         "type": "function",
         "function": {
+            "name": "propose_preferences",
+            "description": (
+                "提议更新用户的学习偏好（生成待确认变更，用户确认后生效）。"
+                "当用户表达长期习惯时使用，如「晚上10点后别安排学习」→ sleep_start=22:00；"
+                "「中午12点到2点午休」→ busy_windows；"
+                "「周末每天最多学4小时」→ weekend_max_minutes=240。"
+                "只传用户明确提到的字段，时间用 HH:MM 格式。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "sleep_start": {
+                        "type": "string", "description": "最晚学习时间 HH:MM，此后不排学习",
+                    },
+                    "sleep_end": {
+                        "type": "string", "description": "最早学习时间 HH:MM，此前不排学习",
+                    },
+                    "daily_max_minutes": {
+                        "type": "integer", "description": "每日学习上限（分钟）",
+                    },
+                    "weekend_max_minutes": {
+                        "type": "integer", "description": "周末每日学习上限（分钟）",
+                    },
+                    "block_min_minutes": {
+                        "type": "integer", "description": "单个学习块最短（分钟）",
+                    },
+                    "block_max_minutes": {
+                        "type": "integer", "description": "单个学习块最长（分钟）",
+                    },
+                    "busy_windows": {
+                        "type": "array",
+                        "description": "每日固定占用窗口（整体覆盖式更新）",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "start": {"type": "string", "description": "HH:MM"},
+                                "end": {"type": "string", "description": "HH:MM"},
+                                "label": {"type": "string", "description": "用途，如午休"},
+                            },
+                            "required": ["start", "end"],
+                        },
+                    },
+                    "notes": {"type": "string", "description": "其他自然语言偏好备注"},
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "propose_study_plan",
+            "description": (
+                "为有截止时间的任务生成学习计划：系统按 total_minutes 与 deadline 自动扫描空闲、"
+                "避开已有日程、遵守用户偏好（睡眠/午休/每日上限），拆成多个学习块，"
+                "批量生成待确认的日程预览。total_minutes 由你根据 analyze_document 的事实估算。"
+                "空闲不足时返回 feasible=false，此时如实告知用户差距并建议延长 DDL/减量/调偏好。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "task_title": {"type": "string", "description": "任务名，如「数据结构作业3」"},
+                    "total_minutes": {
+                        "type": "integer",
+                        "description": "你估算的总耗时（分钟），需向用户说明估算依据",
+                    },
+                    "deadline": {
+                        "type": "string",
+                        "description": f"截止时间，{_TIME_FMT}（如「12月14日前」= 12-14T23:59:59）",
+                    },
+                },
+                "required": ["task_title", "total_minutes", "deadline"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "propose_todo_changes",
             "description": (
                 "提议一批待办变更（新建/修改/删除/标记完成）。同样只生成【待确认预览】，"
@@ -345,6 +473,47 @@ def _analyze_image(db: Session, args: dict, context: dict | None = None) -> str:
     return json.dumps(result, ensure_ascii=False)
 
 
+def _analyze_document(db: Session, args: dict, context: dict | None = None) -> str:
+    upload_id = args.get("upload_id")
+    if upload_id is None:
+        return json.dumps({"error": "缺少 upload_id"}, ensure_ascii=False)
+    upload = uploads_service.get_upload_or_none(db, int(upload_id))
+    if upload is None:
+        return json.dumps({"error": f"附件 {upload_id} 不存在"}, ensure_ascii=False)
+    if upload.content_type != "application/pdf":
+        return json.dumps(
+            {"error": "该附件不是 PDF；图片请改用 analyze_image 工具"}, ensure_ascii=False
+        )
+    facts = documents_service.extract_pdf_facts(upload.path)
+    facts["upload_id"] = upload.id
+    facts["hint"] = (
+        "请基于页数/题目数/摘录估算完成总耗时（分钟），估算宁可保守并说明依据；"
+        "随后调用 propose_study_plan 生成学习计划。"
+        "chars=0 说明是扫描版无法读取文本，需如实告知用户。"
+    )
+    return json.dumps(facts, ensure_ascii=False)
+
+
+def _scan_free_slots(db: Session, args: dict, context: dict | None = None) -> str:
+    start = datetime.fromisoformat(args["start"])
+    end = datetime.fromisoformat(args["end"])
+    windows = planning_service.scan_free_slots(db, start, end)
+    return json.dumps(
+        {
+            "count": len(windows),
+            "total_minutes": sum(w["minutes"] for w in windows),
+            "windows": windows[:40],  # 控制回填给模型的体积
+        },
+        ensure_ascii=False,
+    )
+
+
+def _get_preferences(db: Session, args: dict, context: dict | None = None) -> str:
+    return json.dumps(
+        preferences_service.to_dict(preferences_service.get_preferences(db)), ensure_ascii=False
+    )
+
+
 def _check_time_conflicts(db: Session, args: dict, context: dict | None = None) -> str:
     start = datetime.fromisoformat(args["start"])
     end = datetime.fromisoformat(args["end"])
@@ -420,15 +589,35 @@ def _propose_series_events(db: Session, args: dict, context: dict | None = None)
     return json.dumps(result, ensure_ascii=False)
 
 
+def _propose_preferences(db: Session, args: dict, context: dict | None = None) -> str:
+    patch = {k: v for k, v in args.items() if v is not None}
+    result = changes_service.propose_preferences(
+        db, patch, conversation_id=(context or {}).get("conversation_id")
+    )
+    return json.dumps(result, ensure_ascii=False)
+
+
+def _propose_study_plan(db: Session, args: dict, context: dict | None = None) -> str:
+    result = changes_service.propose_study_plan(
+        db, args, conversation_id=(context or {}).get("conversation_id")
+    )
+    return json.dumps(result, ensure_ascii=False)
+
+
 _REGISTRY = {
     "query_events": _query_events,
     "query_todos": _query_todos,
     "analyze_image": _analyze_image,
+    "analyze_document": _analyze_document,
+    "scan_free_slots": _scan_free_slots,
+    "get_preferences": _get_preferences,
     "check_time_conflicts": _check_time_conflicts,
     "ask_user": _ask_user,
     "propose_event_changes": _propose_event_changes,
     "propose_todo_changes": _propose_todo_changes,
     "propose_series_events": _propose_series_events,
+    "propose_preferences": _propose_preferences,
+    "propose_study_plan": _propose_study_plan,
 }
 
 

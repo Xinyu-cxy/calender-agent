@@ -25,6 +25,12 @@ class ConversationRead(BaseModel):
     updated_at: datetime
 
 
+class AttachmentRead(BaseModel):
+    id: int
+    filename: str
+    content_type: str
+
+
 class MessageRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -33,5 +39,6 @@ class MessageRead(BaseModel):
     content: str
     tool_calls_json: str | None  # assistant 消息的工具调用（前端解析出工具名做展示）
     tool_name: str | None
-    image_ids_json: str | None  # user 消息附带的图片 id（JSON 数组字符串，前端自行解析）
+    image_ids_json: str | None  # user 消息附件 id（JSON 数组字符串）
+    attachments: list[AttachmentRead] | None = None  # 附件元数据（服务端解析好，前端直接用）
     created_at: datetime

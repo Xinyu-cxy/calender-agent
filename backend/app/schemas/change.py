@@ -16,7 +16,7 @@ class SeriesPreviewEvent(BaseModel):
 
 class PendingChangeRead(BaseModel):
     id: int
-    entity_type: Literal["event", "todo", "series"]
+    entity_type: Literal["event", "todo", "series", "preference"]
     operation: Literal["create", "update", "delete"]
     entity_id: int | None
     payload: dict  # create=完整字段 / update=变更字段 / delete={} / series=整份课表定义

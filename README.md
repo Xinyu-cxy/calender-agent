@@ -75,7 +75,7 @@ cd frontend && npm run build                         # 前端类型检查 + 生�
 - [x] **阶段 4**：人机协同确认（虚线预览块 / Diff / 批量接受同一事务 / 撤销 / 可选自动模式，真实联调通过）
 - [x] **阶段 5**：澄清式追问（可点选选项卡片）+ Todo 智能拆解 + 冲突预警（算法算替代时段，真实验收通过）
 - [x] **阶段 6**：多模态截图导入——任意日程截图识别（会议通知/海报）+ 课表整学期批量导入（真实 qwen-vl 验收通过；演示图片生成：`backend/scripts/make_sample_images.py`）
-- [ ] 阶段 7：PDF 解析 + DDL 智能学习规划
+- [x] **阶段 7**：DDL 智能学习规划——PDF 作业解析、对话式偏好设置（睡眠/午休/每日上限）、确定性排期拆学习块（真实验收通过；演示 PDF：`backend/scripts/make_sample_pdf.py`）
 - [ ] 阶段 8：动态重排 + 自然语言复盘统计
 
 各阶段目标与验收标准详见 [docs/development-plan.md](docs/development-plan.md)。

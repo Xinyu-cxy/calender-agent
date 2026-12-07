@@ -122,19 +122,28 @@ export function CopilotPanel() {
     e?.preventDefault()
     const text = input.trim()
     if (!text || busy || uploading) return
-    const ids = attachments.map((a) => a.id)
+    const atts = attachments
     setInput('')
     setAttachments([])
-    void submitMessage(text, ids)
+    void submitMessage(text, atts)
   }
 
-  /** 发送一条消息（输入框提交与澄清选项点击共用）；imageIds 为已上传的图片 id */
-  async function submitMessage(text: string, imageIds?: number[]) {
+  /** 发送一条消息（输入框提交与澄清选项点击共用）；atts 为已上传的附件（图片/PDF） */
+  async function submitMessage(text: string, atts?: UploadDTO[]) {
     if (!text.trim() || busy) return
+    const imageIds = atts?.filter((a) => a.content_type.startsWith('image/')).map((a) => a.id)
+    const files = atts
+      ?.filter((a) => !a.content_type.startsWith('image/'))
+      .map((a) => ({ id: a.id, filename: a.filename }))
     setBusy(true)
     setItems((prev) => [
       ...prev,
-      { kind: 'user', text, imageIds: imageIds && imageIds.length > 0 ? imageIds : undefined },
+      {
+        kind: 'user',
+        text,
+        imageIds: imageIds && imageIds.length > 0 ? imageIds : undefined,
+        files: files && files.length > 0 ? files : undefined,
+      },
     ])
 
     try {
@@ -143,7 +152,8 @@ export function CopilotPanel() {
           conversation_id: conversationId,
           message: text,
           auto_mode: autoMode,
-          image_ids: imageIds && imageIds.length > 0 ? imageIds : null,
+          // 附件通道对图片/PDF 通用（后端按 content_type 引导模型选 analyze_image/analyze_document）
+          image_ids: atts && atts.length > 0 ? atts.map((a) => a.id) : null,
         },
         (ev) => {
         const data = ev.data as Record<string, unknown>
@@ -293,6 +303,15 @@ export function CopilotPanel() {
                       ))}
                     </span>
                   )}
+                  {item.files && item.files.length > 0 && (
+                    <span className="msg-files">
+                      {item.files.map((f) => (
+                        <span key={f.id} className="msg-file">
+                          📄 {f.filename}
+                        </span>
+                      ))}
+                    </span>
+                  )}
                   {item.text}
                 </div>
               )
@@ -351,7 +370,13 @@ export function CopilotPanel() {
         <div className="attach-previews">
           {attachments.map((a) => (
             <span key={a.id} className="attach-thumb">
-              <img src={api.uploads.url(a.id)} alt={a.filename} />
+              {a.content_type.startsWith('image/') ? (
+                <img src={api.uploads.url(a.id)} alt={a.filename} />
+              ) : (
+                <span className="attach-file" title={a.filename}>
+                  📄
+                </span>
+              )}
               <button
                 type="button"
                 title="移除"
@@ -368,7 +393,7 @@ export function CopilotPanel() {
         <input
           ref={fileInputRef}
           type="file"
-          accept="image/png,image/jpeg,image/webp"
+          accept="image/png,image/jpeg,image/webp,application/pdf"
           multiple
           hidden
           onChange={handleFiles}
@@ -376,7 +401,7 @@ export function CopilotPanel() {
         <button
           type="button"
           className="attach-btn"
-          title="附加图片（课表 / 会议通知 / 活动海报截图）"
+          title="附加图片或 PDF（课表 / 会议通知 / 作业文档）"
           disabled={busy || uploading}
           onClick={() => fileInputRef.current?.click()}
         >
@@ -387,7 +412,7 @@ export function CopilotPanel() {
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="输入消息，Enter 发送；📎 可附课表/通知截图"
+          placeholder="输入消息，Enter 发送；📎 可附截图或作业 PDF"
           maxLength={4000}
           aria-label="给 AI 助手发消息"
         />

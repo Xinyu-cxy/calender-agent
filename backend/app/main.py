@@ -4,7 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import IntegrityError
 
-from app.api.routes import categories, changes, chat, events, todos, uploads
+from app.api.routes import categories, changes, chat, events, preferences, todos, uploads
 from app.core.config import get_settings
 from app.core.exceptions import BadRequestError, ConflictError, NotFoundError
 
@@ -32,6 +32,7 @@ app.include_router(todos.router)
 app.include_router(chat.router)
 app.include_router(changes.router)
 app.include_router(uploads.router)
+app.include_router(preferences.router)
 
 
 @app.get("/api/health", tags=["system"])

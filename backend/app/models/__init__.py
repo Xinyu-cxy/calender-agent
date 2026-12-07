@@ -8,6 +8,7 @@ from app.models.category import Category
 from app.models.conversation import Conversation, Message
 from app.models.event import Event, EventSeries
 from app.models.pending_change import PendingChange
+from app.models.preference import UserPreference
 from app.models.todo import Todo
 from app.models.upload import Upload
 
@@ -20,4 +21,5 @@ __all__ = [
     "PendingChange",
     "Todo",
     "Upload",
+    "UserPreference",
 ]

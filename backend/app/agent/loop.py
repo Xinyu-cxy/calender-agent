@@ -74,10 +74,21 @@ def _summarize(tool_name: str, result_json: str) -> str:
         kind = data.get("image_type", "other")
         n = len(data.get("events") or [])
         return f"识别为{kind}，提取到 {n} 条信息"
+    if tool_name == "analyze_document":
+        return f"解析文档：{data.get('pages', '?')} 页，疑似 {data.get('question_count', 0)} 题"
+    if tool_name == "scan_free_slots":
+        return f"找到 {data.get('count', 0)} 段空闲（共 {data.get('total_minutes', 0)} 分钟）"
+    if tool_name == "get_preferences":
+        return "已读取学习偏好"
     if tool_name == "propose_series_events":
         if data.get("instance_count"):
             return f"生成课表预览（{data['instance_count']} 节课），待用户确认"
         return "已生成课表预览，待用户确认"
+    if tool_name == "propose_study_plan" and data.get("feasible") is False:
+        return (
+            f"空闲不足未生成计划（可排 {data.get('planned_minutes', 0)} / "
+            f"需 {data.get('total_minutes', 0)} 分钟）"
+        )
     if tool_name.startswith("propose_"):
         if data.get("auto_applied"):
             return f"已自动应用 {data.get('proposed', 0)} 条变更（可撤销）"
@@ -168,7 +179,7 @@ def agent_stream(
         messages: list[dict] = [
             {"role": "system", "content": prompts.build_system_prompt(auto_mode=auto_mode)}
         ]
-        messages += chat_service.to_llm_messages(chat_service.list_messages(db, conv.id))
+        messages += chat_service.to_llm_messages(db, chat_service.list_messages(db, conv.id))
 
         # 3) 取 LLM 客户端（未配置 Key 时给出可操作的指引）
         try:

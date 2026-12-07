@@ -1,6 +1,6 @@
 # 系统架构设计
 
-> 本文档随阶段推进持续修订。当前对应进度：**阶段 6（多模态截图导入上线：通用日程截图识别 + 课表整学期批量导入，真实 qwen-vl 验收通过）**。
+> 本文档随阶段推进持续修订。当前对应进度：**阶段 7（DDL 智能学习规划上线：PDF 解析 + 偏好模型 + 确定性排期，真实 Qwen 验收通过）**。
 > 面向读者的双重目标：① 作为开发的架构契约；② 作为 Agent 开发的学习材料（重点章节是第 6 节）。
 
 ## 1. 系统总览
@@ -135,7 +135,8 @@ erDiagram
 | EventSeries | name、description —— 一批重复日程（如整学期课表），支持整组撤销 | ✅ 阶段 1 |
 | Todo | title、due_at、status(pending/done)、estimate_minutes、source —— 按用户反馈不设优先级/分类 | ✅ 阶段 1 |
 | Conversation / Message | Agent 对话历史（即 LLM 的「记忆」），完整转录含工具调用与结果；user 消息可带 image_ids_json | ✅ 阶段 3/6 |
-| Upload | 上传图片元数据（MIME 白名单、uuid 重命名；文件本体存 data/uploads/，Docker 中位于数据卷） | ✅ 阶段 6 |
+| Upload | 上传文件元数据（图片/PDF，MIME 白名单、uuid 重命名；文件本体存 data/uploads/，Docker 中位于数据卷） | ✅ 阶段 6/7 |
+| UserPreference | 学习偏好与精力模型：睡眠窗口、每日/周末学习上限、学习块时长范围、每日固定占用（午休等）；排期算法的约束来源，修改走 PendingChange | ✅ 阶段 7 |
 | PendingChange | ⭐ 待确认的 AI 变更（人机协同核心） | 阶段 4 |
 | UserPreference | 用户偏好与精力模型（午休/睡眠/周末上限…） | 阶段 7 |
 
@@ -183,11 +184,17 @@ erDiagram
 | 只读 | `query_events` / `query_todos` | 直接执行，结果回给模型 | ✅ 阶段 3 |
 | 只读 | `check_time_conflicts` | 冲突检测 + 返回**算法算出的**替代空闲时段 | ✅ 阶段 5 |
 | 只读 | `analyze_image`（qwen-vl） | 图片（课表/通知/海报/聊天截图）→ 结构化日程 JSON（Pydantic 校验） | ✅ 阶段 6 |
+| 只读 | `analyze_document`（pypdf） | PDF → 页数/题号计数/文本摘录等**确定性事实**，耗时估算由模型基于事实判断 | ✅ 阶段 7 |
+| 只读 | `scan_free_slots` | 扫描空闲窗口（避开日程 + 遵守睡眠/午休偏好） | ✅ 阶段 7 |
+| 只读 | `get_preferences` | 读取学习偏好 | ✅ 阶段 7 |
 | 交互 | `ask_user`（结构化澄清问题 + 选项） | SSE 推 ask_user 事件渲染可点选卡片；本轮结束，等用户下一条消息 | ✅ 阶段 5 |
 | **写入** | `propose_event_changes` / `propose_todo_changes` | **不直接改数据**，批量生成 PendingChange；结果自动附带冲突信息 | ✅ 阶段 4 |
 | **写入** | `propose_series_events`（课表批量） | 后端**确定性展开**整学期实例，整组存为一条 PendingChange(entity_type='series')，一次确认/一次撤销 | ✅ 阶段 6 |
-| 只读 | `scan_free_slots`（空闲扫描） | 直接执行 | 阶段 7 |
-| 只读 | `get_preferences` / `get_statistics` | 直接执行 | 阶段 7-8 |
+| **写入** | `propose_preferences` | 偏好修改同样走 PendingChange（确认生效、可撤销） | ✅ 阶段 7 |
+| **写入** | `propose_study_plan` | 确定性排期算法切学习块，批量生成 event 类 PendingChange；容量不足 feasible=false 不硬塞 | ✅ 阶段 7 |
+| 只读 | `get_statistics` | 直接执行 | 阶段 8 |
+
+**混合规划模式**（阶段 7 引入，后续规划类功能沿用）：模型负责**语义判断**（这份作业大概要多少分钟、这个截图是课表还是通知），确定性算法负责**约束求解**（学习块排在哪个空隙、切多长、单双周怎么展开）。两者以工具为界：模型给参数，算法给结果，模型把结果说成人话。容量不足时算法返回 `feasible=false`，模型必须如实告知并给建议——**宁可承认排不下，不许硬塞或撒谎**。
 
 这个「读写分离」的工具设计是整个产品安全性的基石：模型无论多自信，写操作都停在预览态，由人做最终决定（Human-in-the-loop；自动模式下也是系统代接受，记录可撤销）。
 

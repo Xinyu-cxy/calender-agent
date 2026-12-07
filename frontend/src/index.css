@@ -871,6 +871,34 @@ button {
   display: block;
 }
 
+.attach-file {
+  width: 44px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-dim);
+  font-size: 1.2rem;
+}
+
+/* 消息里的 PDF 文件 chip */
+.msg-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+
+.msg-file {
+  display: inline-block;
+  background: rgb(255 255 255 / 0.2);
+  border-radius: 4px;
+  padding: 1px 8px;
+  font-size: 0.75rem;
+}
+
 .attach-thumb button {
   position: absolute;
   top: -6px;
