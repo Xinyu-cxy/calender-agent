@@ -9,5 +9,15 @@ from app.models.conversation import Conversation, Message
 from app.models.event import Event, EventSeries
 from app.models.pending_change import PendingChange
 from app.models.todo import Todo
+from app.models.upload import Upload
 
-__all__ = ["Category", "Conversation", "Event", "EventSeries", "Message", "PendingChange", "Todo"]
+__all__ = [
+    "Category",
+    "Conversation",
+    "Event",
+    "EventSeries",
+    "Message",
+    "PendingChange",
+    "Todo",
+    "Upload",
+]

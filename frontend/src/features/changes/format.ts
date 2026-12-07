@@ -27,8 +27,13 @@ export function fmtRange(startIso: string, endIso: string): string {
   return `${fmtDay(startIso)} ${fmtHM(startIso)}–${endPart}`
 }
 
-/** 一行标题：新建日程「会议」 / 修改日程「评审」 / 删除待办「买牛奶」 */
+/** 一行标题：新建日程「会议」 / 修改日程「评审」 / 删除待办「买牛奶」 / 新建课表「…」（共 N 节） */
 export function describeChange(c: PendingChangeDTO): string {
+  if (c.entity_type === 'series') {
+    const name = c.payload.series_name ?? '课表'
+    const n = c.payload.instance_count ?? c.preview_events?.length ?? 0
+    return `新建课表「${name}」（共 ${n} 节课）`
+  }
   const entityZh = c.entity_type === 'event' ? '日程' : '待办'
   const opZh = c.operation === 'create' ? '新建' : c.operation === 'update' ? '修改' : '删除'
   // create 的标题在 payload；update/delete 的标题在目标快照
@@ -42,8 +47,16 @@ export interface DiffLine {
   after?: string
 }
 
-/** update 类变更的字段级 Diff（before → after）。 */
+/** update 类变更的字段级 Diff（before → after）；series 显示学期范围。 */
 export function diffLines(c: PendingChangeDTO): DiffLine[] {
+  if (c.entity_type === 'series') {
+    const p = c.payload
+    const lines: DiffLine[] = []
+    if (p.term_start && p.term_end) {
+      lines.push({ label: '学期', after: `${p.term_start} ~ ${p.term_end}` })
+    }
+    return lines
+  }
   if (c.operation !== 'update') return []
   const p = c.payload
   const s = c.entity_snapshot

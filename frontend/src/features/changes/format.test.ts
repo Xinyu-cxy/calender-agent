@@ -11,6 +11,7 @@ function change(partial: Partial<PendingChangeDTO>): PendingChangeDTO {
     entity_id: null,
     payload: {},
     entity_snapshot: null,
+    preview_events: null,
     status: 'pending',
     conversation_id: null,
     created_at: '',
@@ -78,6 +79,34 @@ describe('diffLines', () => {
   it('create/delete 没有 Diff', () => {
     expect(diffLines(change({ operation: 'create' }))).toEqual([])
     expect(diffLines(change({ operation: 'delete' }))).toEqual([])
+  })
+})
+
+describe('series 变更', () => {
+  it('描述包含课表名与节数', () => {
+    const c = change({
+      entity_type: 'series',
+      payload: {
+        series_name: '2026秋季课表',
+        term_start: '2026-09-07',
+        term_end: '2027-01-15',
+        instance_count: 96,
+      },
+    })
+    expect(describeChange(c)).toBe('新建课表「2026秋季课表」（共 96 节课）')
+    expect(diffLines(c)).toEqual([{ label: '学期', after: '2026-09-07 ~ 2027-01-15' }])
+  })
+
+  it('无 instance_count 时回退用 preview_events 数量', () => {
+    const c = change({
+      entity_type: 'series',
+      payload: { series_name: '课表' },
+      preview_events: [
+        { title: 'a', start_at: '', end_at: '', location: '' },
+        { title: 'b', start_at: '', end_at: '', location: '' },
+      ],
+    })
+    expect(describeChange(c)).toBe('新建课表「课表」（共 2 节课）')
   })
 })
 

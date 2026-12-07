@@ -25,6 +25,10 @@ class Settings(BaseSettings):
     # Docker 容器内由环境变量覆盖为绝对路径 sqlite:////app/data/planner.db
     database_url: str = "sqlite:///./data/planner.db"
 
+    # ---- 文件上传（图片）----
+    # 相对路径同样以启动目录为基准；Docker 内覆盖为 /app/data/uploads（挂在数据卷里）
+    uploads_dir: str = "./data/uploads"
+
     # ---- LLM（通义千问 · 阿里云百炼 DashScope OpenAI 兼容接口）----
     # API Key 在 https://bailian.console.aliyun.com/ 创建，写入 .env，绝不提交到 git
     llm_api_key: str = ""

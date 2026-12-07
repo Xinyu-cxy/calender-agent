@@ -17,6 +17,7 @@ import type {
   TodoCreatePayload,
   TodoStatus,
   TodoUpdatePayload,
+  UploadDTO,
 } from './types'
 
 export class ApiError extends Error {
@@ -99,5 +100,26 @@ export const api = {
         body: JSON.stringify({ ids: ids ?? null }),
       }),
     undo: (id: number) => request<PendingChangeDTO>(`/changes/${id}/undo`, { method: 'POST' }),
+  },
+  uploads: {
+    /** multipart 上传，无法走 JSON 封装的 request()，单独 fetch 但保持同样的错误约定 */
+    create: async (file: File): Promise<UploadDTO> => {
+      const form = new FormData()
+      form.append('file', file)
+      const res = await fetch('/api/uploads', { method: 'POST', body: form })
+      if (!res.ok) {
+        let detail = `HTTP ${res.status}`
+        try {
+          const body = (await res.json()) as { detail?: unknown }
+          if (typeof body.detail === 'string') detail = body.detail
+        } catch {
+          // 保持默认 detail
+        }
+        throw new ApiError(res.status, detail)
+      }
+      return (await res.json()) as UploadDTO
+    },
+    /** 图片回显地址（<img src> 直接用） */
+    url: (id: number) => `/api/uploads/${id}`,
   },
 }

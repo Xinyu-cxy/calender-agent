@@ -41,6 +41,8 @@ class Message(Base):
     # role='tool' 时：对应的工具调用 id 与工具名（前端展示用）
     tool_call_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
     tool_name: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    # role='user' 时：随消息附带的图片 id 列表（JSON 数组字符串），阶段 6 多模态
+    image_ids_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(default=local_now)
 
     conversation: Mapped["Conversation"] = relationship(back_populates="messages")

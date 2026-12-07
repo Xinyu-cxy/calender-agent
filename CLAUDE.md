@@ -75,8 +75,15 @@ Docker 全栈：根目录 `docker compose up -d --build`，访问 http://localho
 - [x] 阶段 3：Agent 核心——Qwen 工具循环 + SSE 聊天侧边栏，真实联调通过（2026-12-05）
 - [x] 阶段 4：人机协同确认——PendingChange 状态机 + propose 工具 + 预览块/Diff/批量事务/撤销，真实联调通过（2026-12-05）
 - [x] 阶段 5：澄清追问（ask_user）+ 冲突预警（check_time_conflicts + 替代时段算法）+ Todo 智能拆解，真实验收通过（2026-12-05）
-- [ ] 阶段 6：多模态课表截图导入（qwen-vl）← 下一步
-- [ ] 阶段 7-8：见 docs/development-plan.md
+- [x] 阶段 6：多模态截图导入——analyze_image（qwen-vl）+ propose_series_events（后端确定性展开课表）+ 图片上传，真实验收通过（2026-12-06）
+- [ ] 阶段 7：DDL 智能学习规划（PDF 解析 + 空闲扫描 + 偏好模型）← 下一步
+- [ ] 阶段 8：见 docs/development-plan.md
+
+## 多模态与批量变更约定（阶段 6 起生效）
+
+- 图片一律先 `POST /api/uploads`（MIME 白名单 + uuid 重命名），聊天只传 image_ids；视觉模型调用只在 `llm.call_vision`，提取提示词与解析在 `agent/vision.py`，输出必须过 Pydantic 校验
+- 课表等重复日程批量导入走 `entity_type='series'` 的**单条** PendingChange：日期展开由 `services/series.expand_patterns` 确定性计算（单双周以 term_start 当周为第 1 周），预览 preview_events 由后端实时展开，**前端不得重算日期**
+- 演示图片：`scripts/make_sample_images.py`（输出 data/samples/，git 忽略）
 
 ## 变更（PendingChange）约定（阶段 4 起生效）
 

@@ -10,6 +10,7 @@ function msg(partial: Partial<ChatMessageDTO>): ChatMessageDTO {
     content: '',
     tool_calls_json: null,
     tool_name: null,
+    image_ids_json: null,
     created_at: '',
     ...partial,
   }
@@ -37,6 +38,13 @@ describe('historyToItems', () => {
   it('工具错误的摘要', () => {
     expect(summarizeToolResult('query_events', '{"error":"boom"}')).toBe('失败：boom')
     expect(summarizeToolResult('query_todos', 'not-json')).toBe('执行完成')
+  })
+
+  it('带图片的用户消息还原 imageIds', () => {
+    const items = historyToItems([
+      msg({ role: 'user', content: '看看这张课表', image_ids_json: '[3,7]' }),
+    ])
+    expect(items[0]).toEqual({ kind: 'user', text: '看看这张课表', imageIds: [3, 7] })
   })
 
   it('ask_user 的工具消息还原为可点选问题卡片', () => {

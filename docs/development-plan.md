@@ -13,6 +13,7 @@
 | 2026-12-05 | 不引入 LangChain，手写 Agent 循环 | 逻辑透明可控，利于学习 Agent 机制 |
 | 2026-12-05 | 用户首轮反馈调整（迁移 9107e8f54179） | Todo 去掉优先级/分类；Category 去掉 icon、不预置；事件弹窗内联新建分类（名称+颜色）；工具栏移除分类筛选；日程块/月视图 chip 去掉左侧色条 |
 | 2026-12-05 | 增加自动模式（用户要求，阶段 4 增量） | ChatRequest.auto_mode=true 时 AI 变更无需手动确认、由系统立即接受；**仍走 PendingChange 通道**（审计+撤销保留）；开关在 Copilot 面板、localStorage 持久化、默认关闭 |
+| 2026-12-06 | 阶段 6 范围扩展（用户要求） | 不限于课表：任意日程截图（会议通知/活动海报/聊天截图）都走 analyze_image 通用识别；周课表额外走 propose_series_events 批量导入（后端确定性展开） |
 
 ## 每阶段协作方式（固定约定）
 
@@ -138,17 +139,26 @@
   - [x] 后端 65 测试 / 前端 27 测试 / lint 全绿
 - **知识点**：结构化澄清（工具化提问 vs 纯文本提问）、确定性算法与 LLM 的分工（建议时段靠算法算，不靠模型编）、行为约束的提示词工程
 
-### ⬜ 阶段 6：多模态课表截图导入 ← 下一步
+### ✅ 阶段 6：多模态截图导入（课表 + 通用日程截图）（2026-12-06 完成）
 
-- **目标**：一张课表截图 → 整学期日程。
-- **交付物**：图片上传接口；qwen-vl 识别课程（名称/星期/节次/地点）；学期起止、单双周澄清表单；重复日程批量生成（series_id 归组）；批量预览与一键接受/整组撤销
-- **验收标准**：
-  - [ ] 上传真实课表截图 → 正确识别课程信息
-  - [ ] 缺学期日期时主动澄清，确认后生成整学期重复日程（预览态）
-  - [ ] 一键接受全部写入；取消则整组无痕
-- **知识点**：视觉 LLM 的图片输入格式、识别结果的结构化约束、批量操作的 UX
+- **目标**：任意日程截图 → 结构化日程；课表截图 → 整学期批量导入。
+- **交付物**：
+  - 图片上传：`Upload` 模型 + `POST/GET /api/uploads`（MIME 白名单、8MB 限制、uuid 重命名防路径穿越；文件存 data/uploads/，Docker 中在数据卷内；迁移 3a3f03b71944 含 messages.image_ids_json）
+  - `agent/vision.py`：qwen-vl 结构化提取（image_type=timetable/notice/chat/poster/other + events + term_hint + uncertain），Pydantic 校验输出、容忍 markdown 围栏/前后缀文字；SDK 调用收敛在 llm.call_vision（铁律 4）
+  - `analyze_image` 工具：按 image_id 读上传文件 → 视觉提取 → 结构化结果回给主模型
+  - `propose_series_events` 工具 + `services/series.py` 展开算法：每周模式 + 学期起止 → **后端确定性展开**（单双周口径：term_start 起第 1 周为单周），整组存为**一条** PendingChange（entity_type='series'）；接受时创建 EventSeries + 全部 Event（同一事务），撤销整组删除；上限 500 节防误填
+  - 列表接口对 series 变更实时展开 `preview_events`，前端直接渲染虚线块（**算法只在后端一份**，前端不重算日期）
+  - 聊天带图：ChatRequest.image_ids → 用户消息持久化 image_ids_json → 回放时自动附「调用 analyze_image」注记；前端 📎 附件（选图即传、缩略图、随消息发送、气泡内回显）
+  - 提示词新增图片处理分支（timetable 需确认学期起止、notice 走冲突检查+提议、uncertain 必须转告）
+  - `scripts/make_sample_images.py`：Pillow 生成演示用会议通知/周课表图片（data/samples/）
+  - 测试 +18：展开算法（单双周/非法模式/边界）、视觉解析（围栏/散文/垃圾输入）、上传（白名单/空文件/回显）、analyze_image（mock VL）、series 提议→接受→撤销、带图对话全链路（假 LLM 三轮：识图→提议→收尾）
+- **验收标准**（真实 qwen-vl + qwen-plus 实测）：
+  - [x] 会议通知截图 → 模型自主链 analyze_image → check_time_conflicts → propose，提取「Q4 项目评审会 12-10 14:00-16:00 办公楼301」分毫不差，接受/撤销正常
+  - [x] 周课表截图 → 识别 4 门课（含**双周**线性代数）→ propose_series_events 生成 66 节预览（2026-09-07 ~ 2027-01-15）→ 整组接受 66 条全部落库（source=agent、series 归组）→ 整组撤销无痕
+  - [x] 后端 80 测试 / 前端 30 测试 / lint 全绿
+- **知识点**：视觉 LLM 的结构化提取（图 → 受约束 JSON）、双模型分工（VL 提取 + 文本模型编排）、确定性展开 vs LLM 生成、「一条变更 = 一个批次」的批量确认 UX
 
-### ⬜ 阶段 7：DDL 智能学习规划（PDF）
+### ⬜ 阶段 7：DDL 智能学习规划（PDF）← 下一步
 
 - **目标**：上传作业 PDF + 截止日期 → 自动估算工作量并拆分排期。
 - **交付物**：PDF 上传与解析（pypdf：页数/文本）；LLM 工作量估算；`scan_free_slots` 空闲扫描（避开已有日程 + UserPreference 的睡眠/午休/强度规则）；学习块拆分排期算法；UserPreference 的设置对话与存储；排期结果批量预览

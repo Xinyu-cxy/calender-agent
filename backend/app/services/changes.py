@@ -20,10 +20,12 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import BadRequestError, NotFoundError
 from app.db.session import local_now
-from app.models import Category, Event, PendingChange, Todo
+from app.models import Category, Event, EventSeries, PendingChange, Todo
 from app.schemas.event import EventCreate, EventUpdate
+from app.schemas.series import SeriesProposePayload
 from app.schemas.todo import TodoCreate, TodoUpdate
 from app.services import conflicts as conflicts_service
+from app.services import series as series_service
 
 # 各实体允许 AI 提议的字段白名单（series_id 等内部字段不开放给工具层）
 EVENT_CREATE_FIELDS = ("title", "description", "location", "start_at", "end_at", "category_id")
@@ -32,6 +34,9 @@ TODO_CREATE_FIELDS = ("title", "description", "due_at", "estimate_minutes", "sta
 TODO_UPDATE_FIELDS = TODO_CREATE_FIELDS
 
 _DATETIME_FIELDS = {"start_at", "end_at", "due_at"}
+
+# 一次课表批量展开的实例数上限（防误填日期展开出天文数字）
+MAX_SERIES_EVENTS = 500
 
 
 # ---------- 基础工具 ----------
@@ -295,6 +300,68 @@ def propose_todo_changes(
     }
 
 
+def propose_series(
+    db: Session, payload_dict: dict, conversation_id: int | None = None
+) -> dict:
+    """提议整批重复日程（课表）：一条 PendingChange（entity_type='series'），
+    接受时一次性展开为 EventSeries + 全部 Event 实例（同一事务），
+    撤销时按 series_id 整组删除。
+
+    展开由 services/series.expand_patterns 确定性计算，
+    提议时先试算一遍以校验模式有效性并把实例数告知模型。
+    """
+    try:
+        data = SeriesProposePayload(**payload_dict)
+    except ValidationError as exc:
+        return {
+            "proposed": 0,
+            "change_ids": [],
+            "errors": [{"index": 0, "error": f"参数校验失败: {exc.errors()[0]['msg']}"}],
+            "note": "课表提议未生成",
+        }
+    instances = series_service.expand_patterns(
+        data.term_start, data.term_end, [p.model_dump() for p in data.patterns]
+    )
+    if not instances:
+        return {
+            "proposed": 0,
+            "change_ids": [],
+            "errors": [{
+                "index": 0,
+                "error": "展开结果为 0 节课：请检查学期起止日期与每周模式（weekday/时间/单双周）",
+            }],
+            "note": "课表提议未生成",
+        }
+    if len(instances) > MAX_SERIES_EVENTS:
+        return {
+            "proposed": 0,
+            "change_ids": [],
+            "errors": [{
+                "index": 0,
+                "error": f"将生成 {len(instances)} 条日程，超过上限 {MAX_SERIES_EVENTS}",
+            }],
+            "note": "课表提议未生成",
+        }
+    payload = data.model_dump(mode="json")  # date -> 'YYYY-MM-DD' 字符串
+    payload["instance_count"] = len(instances)
+    change = PendingChange(
+        entity_type="series",
+        operation="create",
+        payload=json.dumps(payload, ensure_ascii=False),
+        conversation_id=conversation_id,
+    )
+    db.add(change)
+    db.commit()
+    db.refresh(change)
+    return {
+        "proposed": 1,
+        "change_ids": [change.id],
+        "errors": [],
+        "instance_count": len(instances),
+        "note": f"整份课表已存为一条待确认预览（共 {len(instances)} 节课），用户确认后整组写入",
+    }
+
+
 # ---------- 查询 ----------
 
 
@@ -305,8 +372,30 @@ def get_change(db: Session, change_id: int) -> PendingChange:
     return change
 
 
+def _series_preview(payload: dict) -> list[dict]:
+    """课表类变更的预览实例（实时展开，前端日历直接渲染虚线块，不必自己算日期）。"""
+    try:
+        data = SeriesProposePayload(**payload)
+    except ValidationError:
+        return []
+    instances = series_service.expand_patterns(
+        data.term_start, data.term_end, [p.model_dump() for p in data.patterns]
+    )
+    return [
+        {
+            "title": inst["title"],
+            "start_at": inst["start_at"].isoformat(timespec="seconds"),
+            "end_at": inst["end_at"].isoformat(timespec="seconds"),
+            "location": inst["location"],
+        }
+        for inst in instances
+    ]
+
+
 def _change_to_read(db: Session, change: PendingChange) -> dict:
-    """组装 API 响应：payload 解析 + update/delete 附目标实时的当前状态。"""
+    """组装 API 响应：payload 解析 + update/delete 附目标实时的当前状态
+    + series 附展开后的预览实例。"""
+    payload = json.loads(change.payload)
     snapshot = None
     if change.operation in ("update", "delete") and change.entity_id is not None:
         if change.entity_type == "event":
@@ -320,8 +409,9 @@ def _change_to_read(db: Session, change: PendingChange) -> dict:
         "entity_type": change.entity_type,
         "operation": change.operation,
         "entity_id": change.entity_id,
-        "payload": json.loads(change.payload),
+        "payload": payload,
         "entity_snapshot": snapshot,
+        "preview_events": _series_preview(payload) if change.entity_type == "series" else None,
         "status": change.status,
         "conversation_id": change.conversation_id,
         "created_at": change.created_at,
@@ -424,10 +514,45 @@ def _apply_change(db: Session, change: PendingChange) -> None:
         _apply_event_change(db, change, payload)
     elif change.entity_type == "todo":
         _apply_todo_change(db, change, payload)
+    elif change.entity_type == "series":
+        _apply_series_change(db, change, payload)
     else:
         raise BadRequestError(f"变更 {change.id} 的实体类型未知: {change.entity_type}")
     change.status = "accepted"
     change.resolved_at = local_now()
+
+
+def _apply_series_change(db: Session, change: PendingChange, payload: dict) -> None:
+    """接受课表变更：创建 EventSeries + 确定性展开全部 Event（调用方统一 commit）。"""
+    if change.operation != "create":
+        raise BadRequestError(f"课表变更 {change.id} 仅支持 create 操作")
+    data = SeriesProposePayload(**payload)  # 应用前重新校验
+    instances = series_service.expand_patterns(
+        data.term_start, data.term_end, [p.model_dump() for p in data.patterns]
+    )
+    if not instances:
+        raise BadRequestError(f"课表变更 {change.id} 展开为 0 节课，无法应用")
+    if len(instances) > MAX_SERIES_EVENTS:
+        raise BadRequestError(f"课表变更 {change.id} 展开 {len(instances)} 条，超过上限")
+    series = EventSeries(
+        name=data.series_name,
+        description=f"{data.term_start:%Y-%m-%d} ~ {data.term_end:%Y-%m-%d} · AI 导入",
+    )
+    db.add(series)
+    db.flush()  # 拿到 series.id
+    for inst in instances:
+        db.add(
+            Event(
+                title=inst["title"],
+                description=inst["notes"],
+                location=inst["location"],
+                start_at=inst["start_at"],
+                end_at=inst["end_at"],
+                series_id=series.id,
+                source="agent",
+            )
+        )
+    change.applied_entity_id = series.id
 
 
 def accept_change(db: Session, change_id: int) -> dict:
@@ -520,6 +645,17 @@ def _undo_todo_change(db: Session, change: PendingChange) -> None:
         )
 
 
+def _undo_series_change(db: Session, change: PendingChange) -> None:
+    """撤销课表导入：删除该 series 下全部日程实例与 series 本身（整组撤销）。"""
+    series_id = change.applied_entity_id
+    series = db.get(EventSeries, series_id) if series_id is not None else None
+    if series is None:
+        raise BadRequestError(f"变更 {change.id} 对应的课表批次已不存在，无法撤销")
+    for ev in db.scalars(select(Event).where(Event.series_id == series_id)):
+        db.delete(ev)
+    db.delete(series)
+
+
 def undo_change(db: Session, change_id: int) -> dict:
     """撤销一条已接受的变更（accepted -> undone），逆向恢复数据。"""
     change = get_change(db, change_id)
@@ -527,6 +663,8 @@ def undo_change(db: Session, change_id: int) -> dict:
         raise BadRequestError(f"变更 {change.id} 状态为 {change.status}，仅已接受的可撤销")
     if change.entity_type == "event":
         _undo_event_change(db, change)
+    elif change.entity_type == "series":
+        _undo_series_change(db, change)
     else:
         _undo_todo_change(db, change)
     change.status = "undone"

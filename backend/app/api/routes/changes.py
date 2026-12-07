@@ -5,6 +5,8 @@
 - 侧边栏变更卡片（含 Diff 与「全部接受」）
 - 已接受卡片的「撤销」按钮
 """
+from typing import Literal
+
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
@@ -16,8 +18,11 @@ router = APIRouter(prefix="/api/changes", tags=["changes"])
 
 
 @router.get("", response_model=list[PendingChangeRead])
-def list_changes(status: str = "all", db: Session = Depends(get_db)):
-    """列出变更。status: pending / accepted / rejected / undone / all（默认）。"""
+def list_changes(
+    status: Literal["pending", "accepted", "rejected", "undone", "all"] = "all",
+    db: Session = Depends(get_db),
+):
+    """列出变更。series 类变更会附带实时展开的 preview_events（整学期预览）。"""
     return changes_service.list_changes(db, status=status)
 
 

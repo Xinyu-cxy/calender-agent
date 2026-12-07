@@ -40,6 +40,7 @@ def add_message(
     tool_calls_json: str | None = None,
     tool_call_id: str | None = None,
     tool_name: str | None = None,
+    image_ids_json: str | None = None,
 ) -> Message:
     msg = Message(
         conversation_id=conversation_id,
@@ -48,11 +49,16 @@ def add_message(
         tool_calls_json=tool_calls_json,
         tool_call_id=tool_call_id,
         tool_name=tool_name,
+        image_ids_json=image_ids_json,
     )
     db.add(msg)
     db.commit()
     db.refresh(msg)
     return msg
+
+
+def get_message(db: Session, message_id: int) -> Message | None:
+    return db.get(Message, message_id)
 
 
 def list_messages(db: Session, conversation_id: int) -> list[Message]:
@@ -74,11 +80,24 @@ def to_llm_messages(messages: list[Message]) -> list[dict]:
     """把数据库转录还原为 OpenAI 格式消息列表（含工具调用/结果），供下一轮请求重发。
 
     这就是「LLM 的记忆」的实现：记忆 = 完整历史每次重发。
+    带图片的用户消息在文本后追加附件注记，让模型知道有图可分析（analyze_image）。
     """
     out: list[dict] = []
     for m in messages:
         if m.role == "user":
-            out.append({"role": "user", "content": m.content})
+            content = m.content
+            if m.image_ids_json:
+                try:
+                    ids = json.loads(m.image_ids_json)
+                except json.JSONDecodeError:
+                    ids = []
+                if ids:
+                    id_list = "、".join(str(i) for i in ids)
+                    content += (
+                        f"\n\n[用户随本条消息上传了 {len(ids)} 张图片，image_id={id_list}。"
+                        f"需要了解图片内容时调用 analyze_image 工具，每张图片调用一次。]"
+                    )
+            out.append({"role": "user", "content": content})
         elif m.role == "assistant":
             msg: dict = {"role": "assistant", "content": m.content or None}
             if m.tool_calls_json:

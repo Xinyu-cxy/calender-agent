@@ -10,6 +10,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, FormEvent, KeyboardEvent } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
+import type { UploadDTO } from '../../api/types'
 import { streamChat } from './api'
 import type { ChatItem } from './history'
 import { TOOL_LABELS, historyToItems } from './history'
@@ -30,6 +31,10 @@ export function CopilotPanel() {
   const [items, setItems] = useState<ChatItem[]>([])
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
+  // 图片附件：选择后立即上传（拿到 upload id），随下一条消息发送
+  const [attachments, setAttachments] = useState<UploadDTO[]>([])
+  const [uploading, setUploading] = useState(false)
+  const fileInputRef = useRef<HTMLInputElement>(null)
   // 自动模式：AI 提议的变更由系统立即接受（仍走 PendingChange，可撤销）。
   // 默认关闭，选择持久化到 localStorage
   const [autoMode, setAutoMode] = useState<boolean>(() => localStorage.getItem(AUTO_MODE_KEY) === '1')
@@ -92,22 +97,55 @@ export function CopilotPanel() {
     localStorage.setItem(AUTO_MODE_KEY, on ? '1' : '0')
   }
 
+  /** 选择图片后立即上传（拿 upload id），缩略图挂到输入框上方待发送 */
+  async function handleFiles(e: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(e.target.files ?? [])
+    e.target.value = '' // 清空以允许再次选择同一文件
+    if (files.length === 0) return
+    setUploading(true)
+    try {
+      const uploaded: UploadDTO[] = []
+      for (const f of files.slice(0, 3)) {
+        // 串行上传，避免并发触发后端 SQLite 写锁竞争
+        uploaded.push(await api.uploads.create(f))
+      }
+      setAttachments((prev) => [...prev, ...uploaded])
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '图片上传失败'
+      setItems((prev) => [...prev, { kind: 'error', text: message }])
+    } finally {
+      setUploading(false)
+    }
+  }
+
   function handleSend(e?: FormEvent) {
     e?.preventDefault()
     const text = input.trim()
-    if (!text || busy) return
+    if (!text || busy || uploading) return
+    const ids = attachments.map((a) => a.id)
     setInput('')
-    void submitMessage(text)
+    setAttachments([])
+    void submitMessage(text, ids)
   }
 
-  /** 发送一条消息（输入框提交与澄清选项点击共用） */
-  async function submitMessage(text: string) {
+  /** 发送一条消息（输入框提交与澄清选项点击共用）；imageIds 为已上传的图片 id */
+  async function submitMessage(text: string, imageIds?: number[]) {
     if (!text.trim() || busy) return
     setBusy(true)
-    setItems((prev) => [...prev, { kind: 'user', text }])
+    setItems((prev) => [
+      ...prev,
+      { kind: 'user', text, imageIds: imageIds && imageIds.length > 0 ? imageIds : undefined },
+    ])
 
     try {
-      await streamChat({ conversation_id: conversationId, message: text, auto_mode: autoMode }, (ev) => {
+      await streamChat(
+        {
+          conversation_id: conversationId,
+          message: text,
+          auto_mode: autoMode,
+          image_ids: imageIds && imageIds.length > 0 ? imageIds : null,
+        },
+        (ev) => {
         const data = ev.data as Record<string, unknown>
         switch (ev.event) {
           case 'conversation':
@@ -238,9 +276,9 @@ export function CopilotPanel() {
       <div className="copilot-messages" ref={listRef}>
         {items.length === 0 && (
           <p className="copilot-hint">
-            问我「明天有什么安排？」「我的待办有哪些？」
+            问我「明天有什么安排？」，或用 📎 上传课表/会议通知截图让我识别导入。
             <br />
-            当前支持查询；创建/修改日程将在阶段 4 上线（带预览确认）。
+            所有变更都会先生成预览，确认后才会写入日历。
           </p>
         )}
         {items.map((item, i) => {
@@ -248,6 +286,13 @@ export function CopilotPanel() {
             case 'user':
               return (
                 <div key={i} className="msg msg--user">
+                  {item.imageIds && item.imageIds.length > 0 && (
+                    <span className="msg-images">
+                      {item.imageIds.map((id) => (
+                        <img key={id} src={api.uploads.url(id)} alt="消息附图" />
+                      ))}
+                    </span>
+                  )}
                   {item.text}
                 </div>
               )
@@ -302,17 +347,55 @@ export function CopilotPanel() {
         })}
       </div>
 
+      {attachments.length > 0 && (
+        <div className="attach-previews">
+          {attachments.map((a) => (
+            <span key={a.id} className="attach-thumb">
+              <img src={api.uploads.url(a.id)} alt={a.filename} />
+              <button
+                type="button"
+                title="移除"
+                onClick={() => setAttachments((prev) => prev.filter((x) => x.id !== a.id))}
+              >
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+
       <form className="copilot-input" onSubmit={handleSend}>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp"
+          multiple
+          hidden
+          onChange={handleFiles}
+        />
+        <button
+          type="button"
+          className="attach-btn"
+          title="附加图片（课表 / 会议通知 / 活动海报截图）"
+          disabled={busy || uploading}
+          onClick={() => fileInputRef.current?.click()}
+        >
+          {uploading ? '⏳' : '📎'}
+        </button>
         <textarea
           rows={2}
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="输入消息，Enter 发送 / Shift+Enter 换行"
+          placeholder="输入消息，Enter 发送；📎 可附课表/通知截图"
           maxLength={4000}
           aria-label="给 AI 助手发消息"
         />
-        <button type="submit" className="btn btn--primary" disabled={busy || !input.trim()}>
+        <button
+          type="submit"
+          className="btn btn--primary"
+          disabled={busy || uploading || !input.trim()}
+        >
           {busy ? '思考中…' : '发送'}
         </button>
       </form>

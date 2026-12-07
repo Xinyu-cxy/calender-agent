@@ -21,11 +21,13 @@ from datetime import datetime
 
 from sqlalchemy.orm import Session
 
+from app.agent import vision
 from app.models import Event, Todo
 from app.services import changes as changes_service
 from app.services import conflicts as conflicts_service
 from app.services import events as events_service
 from app.services import todos as todos_service
+from app.services import uploads as uploads_service
 
 _TIME_FMT = "格式 YYYY-MM-DDTHH:MM:SS"
 
@@ -125,6 +127,25 @@ TOOLS_SCHEMA: list[dict] = [
     {
         "type": "function",
         "function": {
+            "name": "analyze_image",
+            "description": (
+                "分析用户上传的图片（课表、会议通知、活动海报、聊天截图等），"
+                "提取日程信息，返回结构化 JSON：image_type（timetable=周课表/notice=通知等）、"
+                "events 列表、term_hint（学期起止线索）、uncertain（不确定的信息）。"
+                "用户消息附带图片时必须先调用本工具再决定下一步。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "image_id": {"type": "integer", "description": "图片 id（用户消息中给出）"},
+                },
+                "required": ["image_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "check_time_conflicts",
             "description": (
                 "检查某时间段与现有日程是否冲突，冲突时返回按距离排序的空闲替代时段。"
@@ -189,6 +210,57 @@ TOOLS_SCHEMA: list[dict] = [
                     },
                 },
                 "required": ["changes"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "propose_series_events",
+            "description": (
+                "提议整批重复日程（如整学期课表）：给出学期起止日期 + 每周模式，"
+                "由系统确定性展开为具体日程（自动处理单双周），整组作为一个待确认预览。"
+                "调用前必须先确认 term_start（学期第一周周一）、term_end；"
+                "缺少时用 ask_user 询问，不要猜。生成的是【待确认预览】，用户确认后整组写入。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "series_name": {
+                        "type": "string",
+                        "description": "这批日程的名称，如「2026秋季学期课表」",
+                    },
+                    "term_start": {
+                        "type": "string",
+                        "description": "学期第一周周一，格式 YYYY-MM-DD",
+                    },
+                    "term_end": {"type": "string", "description": "学期结束日期，格式 YYYY-MM-DD"},
+                    "patterns": {
+                        "type": "array",
+                        "description": "每周重复模式列表",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "title": {"type": "string", "description": "课程/活动名称"},
+                                "weekday": {
+                                    "type": "integer",
+                                    "description": "星期几：1=周一 ... 7=周日",
+                                },
+                                "start_time": {"type": "string", "description": "开始时间 HH:MM"},
+                                "end_time": {"type": "string", "description": "结束时间 HH:MM"},
+                                "location": {"type": "string", "description": "地点（可选）"},
+                                "weeks_parity": {
+                                    "type": "string",
+                                    "enum": ["all", "odd", "even"],
+                                    "description": "全周=all（默认）、单周=odd、双周=even",
+                                },
+                                "notes": {"type": "string", "description": "备注（可选）"},
+                            },
+                            "required": ["title", "weekday", "start_time", "end_time"],
+                        },
+                    },
+                },
+                "required": ["series_name", "term_start", "term_end", "patterns"],
             },
         },
     },
@@ -261,6 +333,18 @@ def _query_todos(db: Session, args: dict, context: dict | None = None) -> str:
     )
 
 
+def _analyze_image(db: Session, args: dict, context: dict | None = None) -> str:
+    image_id = args.get("image_id")
+    if image_id is None:
+        return json.dumps({"error": "缺少 image_id"}, ensure_ascii=False)
+    upload = uploads_service.get_upload_or_none(db, int(image_id))
+    if upload is None:
+        return json.dumps({"error": f"图片 {image_id} 不存在"}, ensure_ascii=False)
+    # 视觉模型调用与解析都在 agent/vision.py；失败返回 {"error": ...} 不抛异常
+    result = vision.extract_schedule(upload.path, upload.content_type)
+    return json.dumps(result, ensure_ascii=False)
+
+
 def _check_time_conflicts(db: Session, args: dict, context: dict | None = None) -> str:
     start = datetime.fromisoformat(args["start"])
     end = datetime.fromisoformat(args["end"])
@@ -329,13 +413,22 @@ def _propose_todo_changes(db: Session, args: dict, context: dict | None = None) 
     return json.dumps(result, ensure_ascii=False)
 
 
+def _propose_series_events(db: Session, args: dict, context: dict | None = None) -> str:
+    result = changes_service.propose_series(
+        db, args, conversation_id=(context or {}).get("conversation_id")
+    )
+    return json.dumps(result, ensure_ascii=False)
+
+
 _REGISTRY = {
     "query_events": _query_events,
     "query_todos": _query_todos,
+    "analyze_image": _analyze_image,
     "check_time_conflicts": _check_time_conflicts,
     "ask_user": _ask_user,
     "propose_event_changes": _propose_event_changes,
     "propose_todo_changes": _propose_todo_changes,
+    "propose_series_events": _propose_series_events,
 }
 
 

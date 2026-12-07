@@ -82,15 +82,25 @@ export interface ChatMessageDTO {
   content: string
   tool_calls_json: string | null
   tool_name: string | null
+  image_ids_json: string | null // user 消息附图 id 列表（JSON 数组字符串）
   created_at: string
 }
 
-/** 待确认变更（Human-in-the-loop，阶段 4） */
-export type ChangeEntityType = 'event' | 'todo'
+/** 已上传图片元数据（POST /api/uploads） */
+export interface UploadDTO {
+  id: number
+  filename: string
+  content_type: string
+  size_bytes: number
+  created_at: string
+}
+
+/** 待确认变更（Human-in-the-loop，阶段 4；series 批量课表为阶段 6） */
+export type ChangeEntityType = 'event' | 'todo' | 'series'
 export type ChangeOperation = 'create' | 'update' | 'delete'
 export type ChangeStatus = 'pending' | 'accepted' | 'rejected' | 'undone'
 
-/** payload / entity_snapshot 的宽松字段集合（event 与 todo 字段混合，各取所需） */
+/** payload / entity_snapshot 的宽松字段集合（event/todo/series 字段混合，各取所需） */
 export interface ChangePayload {
   id?: number
   title?: string
@@ -104,6 +114,19 @@ export interface ChangePayload {
   estimate_minutes?: number | null
   status?: string
   source?: string
+  // series（课表批量）专有
+  series_name?: string
+  term_start?: string
+  term_end?: string
+  instance_count?: number
+}
+
+/** series 变更的后端实时展开预览（前端直接渲染，不重算日期） */
+export interface SeriesPreviewEvent {
+  title: string
+  start_at: string
+  end_at: string
+  location: string
 }
 
 export interface PendingChangeDTO {
@@ -111,10 +134,12 @@ export interface PendingChangeDTO {
   entity_type: ChangeEntityType
   operation: ChangeOperation
   entity_id: number | null
-  /** create=完整字段 / update=变更字段 / delete={} */
+  /** create=完整字段 / update=变更字段 / delete={} / series=整份课表定义 */
   payload: ChangePayload
   /** update/delete 时目标实体的当前状态（Diff 的 before 侧），create 为 null */
   entity_snapshot: ChangePayload | null
+  /** entity_type='series' 时：展开后的全部课程实例 */
+  preview_events: SeriesPreviewEvent[] | null
   status: ChangeStatus
   conversation_id: number | null
   created_at: string

@@ -13,6 +13,8 @@ export interface ChatStreamPayload {
   message: string
   /** 自动模式：AI 提议的变更由系统立即接受（仍可撤销），默认 false（确认模式） */
   auto_mode: boolean
+  /** 附带的已上传图片 id（先经 api.uploads.create 上传） */
+  image_ids: number[] | null
 }
 
 export async function streamChat(

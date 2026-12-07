@@ -18,9 +18,10 @@ COPY alembic.ini ./
 COPY migrations ./migrations
 COPY scripts ./scripts
 
-# SQLite 数据目录：compose 中挂载 named volume 持久化
-RUN mkdir -p /app/data
+# SQLite 数据目录与上传目录：都在 compose 挂载的 named volume 下，持久化
+RUN mkdir -p /app/data/uploads
 ENV DATABASE_URL=sqlite:////app/data/planner.db
+ENV UPLOADS_DIR=/app/data/uploads
 
 EXPOSE 8000
 # 启动时先执行数据库迁移（保证 schema 与代码版本一致），再 exec 启动服务

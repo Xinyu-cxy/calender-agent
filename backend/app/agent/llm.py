@@ -32,3 +32,30 @@ def get_llm_client() -> OpenAI:
 
 def get_model() -> str:
     return get_settings().llm_model
+
+
+def call_vision(image_base64: str, media_type: str, prompt: str) -> str:
+    """调用视觉模型（qwen-vl 系列）分析一张图片，返回模型的文本输出。
+
+    与文本模型共用同一个客户端（DashScope 兼容端点），仅模型名不同
+    （LLM_VISION_MODEL）。图片以 base64 data URL 形式随消息发送，
+    这是 OpenAI 兼容接口的标准视觉输入格式。
+    """
+    client = get_llm_client()
+    resp = client.chat.completions.create(
+        model=get_settings().llm_vision_model,
+        messages=[
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:{media_type};base64,{image_base64}"},
+                    },
+                    {"type": "text", "text": prompt},
+                ],
+            }
+        ],
+        max_tokens=4096,
+    )
+    return resp.choices[0].message.content or ""

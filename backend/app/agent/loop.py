@@ -68,6 +68,16 @@ def _summarize(tool_name: str, result_json: str) -> str:
         return "该时段空闲"
     if tool_name == "ask_user":
         return "已向用户提问" if data.get("asked") else "执行完成"
+    if tool_name == "analyze_image":
+        if not isinstance(data, dict):
+            return "识别完成"
+        kind = data.get("image_type", "other")
+        n = len(data.get("events") or [])
+        return f"识别为{kind}，提取到 {n} 条信息"
+    if tool_name == "propose_series_events":
+        if data.get("instance_count"):
+            return f"生成课表预览（{data['instance_count']} 节课），待用户确认"
+        return "已生成课表预览，待用户确认"
     if tool_name.startswith("propose_"):
         if data.get("auto_applied"):
             return f"已自动应用 {data.get('proposed', 0)} 条变更（可撤销）"
@@ -115,7 +125,10 @@ def _auto_apply(db, change_ids: list[int], result_json: str) -> tuple[str, bool]
 
 
 def agent_stream(
-    conversation_id: int | None, user_text: str, auto_mode: bool = False
+    conversation_id: int | None,
+    user_text: str,
+    auto_mode: bool = False,
+    image_ids: list[int] | None = None,
 ) -> Iterator[str]:
     """执行一轮 Agent 对话，流式产出 SSE 事件。
 
@@ -142,9 +155,16 @@ def agent_stream(
             yield _sse("error", {"message": f"会话不可用：{exc}"})
             return
         yield _sse("conversation", {"conversation_id": conv.id})
-        chat_service.add_message(db, conv.id, "user", content=user_text)
+        chat_service.add_message(
+            db,
+            conv.id,
+            "user",
+            content=user_text,
+            image_ids_json=json.dumps(image_ids) if image_ids else None,
+        )
 
-        # 2) 组装上下文：系统提示词（含工作模式）+ 完整历史转录（LLM 的"记忆"=重发历史）
+        # 2) 组装上下文：系统提示词（含工作模式）+ 完整历史转录（LLM 的"记忆"=重发历史）。
+        #    带图片时 to_llm_messages 会在用户文本后追加附件注记（引导模型调 analyze_image）。
         messages: list[dict] = [
             {"role": "system", "content": prompts.build_system_prompt(auto_mode=auto_mode)}
         ]
