@@ -1,4 +1,4 @@
-# 日程规划智能体
+<h1 align="center">日程规划智能体</h1>
 
 [![Python](https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
@@ -16,6 +16,8 @@
 ![作品功能演示](./presentation.gif)
 
 ### 企业微信机器人演示
+
+![企业机器人展示](./wechat.gif)
 
 <video controls preload="metadata" width="100%">
   <source src="./wechat.mp4" type="video/mp4">
