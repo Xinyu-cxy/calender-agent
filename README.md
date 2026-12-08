@@ -1,9 +1,13 @@
 <h1 align="center">日程规划智能体</h1>
 
+<div align="center">
+
 [![Python](https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
 [![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)](https://docs.docker.com/compose/)
+
+</div>
 
 面向学生和工作者的智能日程规划助手。  
 
@@ -18,11 +22,6 @@
 ### 企业微信机器人演示
 
 ![企业机器人展示](./wechat.gif)
-
-<video controls preload="metadata" width="100%">
-  <source src="./wechat.mp4" type="video/mp4">
-  当前浏览器不支持内嵌视频，请<a href="./wechat.mp4">打开企业微信机器人演示</a>。
-</video>
 
 ## 技术栈
 
