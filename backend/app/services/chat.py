@@ -31,6 +31,33 @@ def get_or_create_conversation(
     return conv
 
 
+def get_by_channel(db: Session, channel_key: str) -> Conversation | None:
+    """按渠道标识找当前活跃会话（阶段 9 企业微信）；没有返回 None。"""
+    return db.query(Conversation).filter(Conversation.channel_key == channel_key).one_or_none()
+
+
+def get_or_create_by_channel(db: Session, channel_key: str, first_text: str) -> Conversation:
+    """按渠道标识取或建会话：同一外部用户（如 wecom:zhangsan）持续复用同一会话。"""
+    conv = get_by_channel(db, channel_key)
+    if conv is not None:
+        return conv
+    conv = Conversation(title=first_text.strip()[:20] or "新对话", channel_key=channel_key)
+    db.add(conv)
+    db.commit()
+    db.refresh(conv)
+    return conv
+
+
+def detach_channel_conversation(db: Session, channel_key: str) -> bool:
+    """解绑渠道标识（「新对话」指令）：旧会话保留在历史，下一条消息开新会话。"""
+    conv = get_by_channel(db, channel_key)
+    if conv is None:
+        return False
+    conv.channel_key = None
+    db.commit()
+    return True
+
+
 def add_message(
     db: Session,
     conversation_id: int,

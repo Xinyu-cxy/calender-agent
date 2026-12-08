@@ -1,19 +1,47 @@
 """FastAPI 应用入口：创建 app、CORS、注册路由、业务异常 -> HTTP 状态码映射。"""
+import asyncio
+import logging
+from contextlib import asynccontextmanager, suppress
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import IntegrityError
 
-from app.api.routes import categories, changes, chat, events, preferences, todos, uploads
+from app.api.routes import categories, changes, chat, events, preferences, todos, uploads, wecom
+from app.channels import wecom_bot
 from app.core.config import get_settings
 from app.core.exceptions import BadRequestError, ConflictError, NotFoundError
 
 settings = get_settings()
 
+# 应用层日志（app.* 的 logger）统一接到 root：uvicorn 只配置它自己的 logger，
+# 不配 root 时 Python 兜底 handler 只输出 WARNING+，INFO 会静默消失
+# （真实案例：「智能机器人长连接已建立」打了却看不见）
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI):
+    """启动钩子：智能机器人长连接客户端随进程起停（配了 BotID+Secret 才启用）。
+
+    注意：每个机器人只允许一条长连接（新订阅踢旧连接）——同时只跑一个后端实例。
+    """
+    task = None
+    if wecom_bot.is_configured():
+        task = asyncio.create_task(wecom_bot.run_forever())
+    yield
+    if task is not None:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
 app = FastAPI(
     title=settings.app_name,
     version="0.1.0",
     description="AI 智能日程与学习规划助手 - 后端 API",
+    lifespan=_lifespan,
 )
 
 # 开发期允许 Vite 前端（5173 端口）跨域访问；
@@ -33,6 +61,7 @@ app.include_router(chat.router)
 app.include_router(changes.router)
 app.include_router(uploads.router)
 app.include_router(preferences.router)
+app.include_router(wecom.router)
 
 
 @app.get("/api/health", tags=["system"])

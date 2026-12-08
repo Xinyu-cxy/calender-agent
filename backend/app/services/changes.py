@@ -19,7 +19,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import BadRequestError, NotFoundError
+from app.core.exceptions import BadRequestError, ConflictError, NotFoundError
 from app.db.session import local_now
 from app.models import Category, Event, EventSeries, PendingChange, Todo
 from app.schemas.event import EventCreate, EventUpdate
@@ -132,7 +132,10 @@ def _validate_todo_payload(data: dict) -> dict:
 
 
 def propose_event_changes(
-    db: Session, raw_changes: list[dict], conversation_id: int | None = None
+    db: Session,
+    raw_changes: list[dict],
+    conversation_id: int | None = None,
+    source_message_id: int | None = None,
 ) -> dict:
     """把一批事件变更提议存为 PendingChange（不碰 Event 表）。逐条校验，坏一条不影响其他。"""
     created: list[PendingChange] = []
@@ -151,6 +154,7 @@ def propose_event_changes(
                     entity_type="event", operation="create",
                     payload=json.dumps(payload, ensure_ascii=False),
                     conversation_id=conversation_id,
+                    source_message_id=source_message_id,
                 )
             elif op in ("update", "delete"):
                 entity_id = raw.get("event_id")
@@ -179,6 +183,7 @@ def propose_event_changes(
                     entity_type="event", operation=op, entity_id=event.id,
                     payload=json.dumps(payload, ensure_ascii=False),
                     conversation_id=conversation_id,
+                    source_message_id=source_message_id,
                 )
             else:
                 raise BadRequestError(f"第{idx + 1}条：未知 operation '{op}'")
@@ -248,7 +253,10 @@ def _collect_conflicts(db: Session, created: list[PendingChange]) -> list[dict]:
 
 
 def propose_todo_changes(
-    db: Session, raw_changes: list[dict], conversation_id: int | None = None
+    db: Session,
+    raw_changes: list[dict],
+    conversation_id: int | None = None,
+    source_message_id: int | None = None,
 ) -> dict:
     """同 propose_event_changes，作用于 Todo。"""
     created: list[PendingChange] = []
@@ -264,6 +272,7 @@ def propose_todo_changes(
                     entity_type="todo", operation="create",
                     payload=json.dumps(payload, ensure_ascii=False),
                     conversation_id=conversation_id,
+                    source_message_id=source_message_id,
                 )
             elif op in ("update", "delete"):
                 entity_id = raw.get("todo_id")
@@ -285,6 +294,7 @@ def propose_todo_changes(
                     entity_type="todo", operation=op, entity_id=todo.id,
                     payload=json.dumps(payload, ensure_ascii=False),
                     conversation_id=conversation_id,
+                    source_message_id=source_message_id,
                 )
             else:
                 raise BadRequestError(f"第{idx + 1}条：未知 operation '{op}'")
@@ -309,7 +319,10 @@ def propose_todo_changes(
 
 
 def propose_series(
-    db: Session, payload_dict: dict, conversation_id: int | None = None
+    db: Session,
+    payload_dict: dict,
+    conversation_id: int | None = None,
+    source_message_id: int | None = None,
 ) -> dict:
     """提议整批重复日程（课表）：一条 PendingChange（entity_type='series'），
     接受时一次性展开为 EventSeries + 全部 Event 实例（同一事务），
@@ -318,8 +331,10 @@ def propose_series(
     展开由 services/series.expand_patterns 确定性计算，
     提议时先试算一遍以校验模式有效性并把实例数告知模型。
     """
+    normalized_payload = dict(payload_dict)
+    normalized_payload["category_id"] = _clean_fk_id(normalized_payload.get("category_id"))
     try:
-        data = SeriesProposePayload(**payload_dict)
+        data = SeriesProposePayload(**normalized_payload)
     except ValidationError as exc:
         return {
             "proposed": 0,
@@ -327,8 +342,21 @@ def propose_series(
             "errors": [{"index": 0, "error": f"参数校验失败: {exc.errors()[0]['msg']}"}],
             "note": "课表提议未生成",
         }
+    try:
+        _ensure_category_exists(db, data.category_id)
+    except NotFoundError as exc:
+        return {
+            "proposed": 0,
+            "change_ids": [],
+            "errors": [{"index": 0, "error": exc.detail}],
+            "note": "课表提议未生成",
+        }
     instances = series_service.expand_patterns(
-        data.term_start, data.term_end, [p.model_dump() for p in data.patterns]
+        data.term_start,
+        data.term_end,
+        [p.model_dump() for p in data.patterns],
+        exclude_dates=set(data.exclude_dates),
+        category_id=data.category_id,
     )
     if not instances:
         return {
@@ -357,20 +385,29 @@ def propose_series(
         operation="create",
         payload=json.dumps(payload, ensure_ascii=False),
         conversation_id=conversation_id,
+        source_message_id=source_message_id,
     )
     db.add(change)
     db.commit()
     db.refresh(change)
+    category = db.get(Category, data.category_id) if data.category_id is not None else None
     return {
         "proposed": 1,
         "change_ids": [change.id],
         "errors": [],
         "instance_count": len(instances),
+        "category_id": data.category_id,
+        "category_name": category.name if category else None,
         "note": f"整份课表已存为一条待确认预览（共 {len(instances)} 节课），用户确认后整组写入",
     }
 
 
-def propose_preferences(db: Session, patch: dict, conversation_id: int | None = None) -> dict:
+def propose_preferences(
+    db: Session,
+    patch: dict,
+    conversation_id: int | None = None,
+    source_message_id: int | None = None,
+) -> dict:
     """提议更新学习偏好（一条 PendingChange，entity_type='preference'）。"""
     try:
         validated = PreferencePatch(**patch).model_dump(exclude_unset=True)
@@ -393,6 +430,7 @@ def propose_preferences(db: Session, patch: dict, conversation_id: int | None = 
         operation="update",
         payload=json.dumps(validated, ensure_ascii=False),
         conversation_id=conversation_id,
+        source_message_id=source_message_id,
     )
     db.add(change)
     db.commit()
@@ -405,7 +443,72 @@ def propose_preferences(db: Session, patch: dict, conversation_id: int | None = 
     }
 
 
-def propose_study_plan(db: Session, args: dict, conversation_id: int | None = None) -> dict:
+def propose_category_changes(
+    db: Session,
+    raw_changes: list[dict],
+    conversation_id: int | None = None,
+    source_message_id: int | None = None,
+) -> dict:
+    """提议分类变更（阶段 8 后用户授权 Agent 建分类）：create / update，同样走确认通道。"""
+    created: list[PendingChange] = []
+    errors: list[dict] = []
+    for idx, raw in enumerate(raw_changes):
+        try:
+            op = raw.get("operation")
+            name = str(raw.get("name") or "").strip()
+            color = str(raw.get("color") or "#5b5bd6").strip()
+            if not name:
+                raise BadRequestError(f"第{idx + 1}条：分类名不能为空")
+            if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+                raise BadRequestError(f"第{idx + 1}条：颜色必须是 #RRGGBB 格式")
+            if op == "create":
+                if db.scalar(select(Category.id).where(Category.name == name)):
+                    raise ConflictError(f"第{idx + 1}条：分类「{name}」已存在")
+                payload, entity_id = {"name": name, "color": color}, None
+            elif op == "update":
+                cid = raw.get("category_id")
+                if cid is None:
+                    raise BadRequestError(f"第{idx + 1}条：update 必须提供 category_id")
+                cat = db.get(Category, int(cid))
+                if cat is None:
+                    raise NotFoundError(f"第{idx + 1}条：分类 {cid} 不存在")
+                if name != cat.name and db.scalar(
+                    select(Category.id).where(Category.name == name, Category.id != cat.id)
+                ):
+                    raise ConflictError(f"第{idx + 1}条：分类「{name}」已存在")
+                payload, entity_id = {"name": name, "color": color}, cat.id
+            else:
+                raise BadRequestError(f"第{idx + 1}条：未知 operation '{op}'")
+        except (BadRequestError, NotFoundError, ConflictError) as exc:
+            errors.append({"index": idx, "error": exc.detail})
+            continue
+        change = PendingChange(
+            entity_type="category",
+            operation=op,
+            entity_id=entity_id,
+            payload=json.dumps(payload, ensure_ascii=False),
+            conversation_id=conversation_id,
+            source_message_id=source_message_id,
+        )
+        db.add(change)
+        created.append(change)
+    db.commit()
+    for c in created:
+        db.refresh(c)
+    return {
+        "proposed": len(created),
+        "change_ids": [c.id for c in created],
+        "errors": errors,
+        "note": "分类变更已存为待确认预览，用户确认后生效",
+    }
+
+
+def propose_study_plan(
+    db: Session,
+    args: dict,
+    conversation_id: int | None = None,
+    source_message_id: int | None = None,
+) -> dict:
     """DDL 学习规划：确定性排期后，把每个学习块批量存为 event 类 PendingChange。
 
     模型只提供 task_title / total_minutes / deadline 三个判断结果，
@@ -445,10 +548,10 @@ def propose_study_plan(db: Session, args: dict, conversation_id: int | None = No
     created: list[PendingChange] = []
     for i, b in enumerate(blocks):
         payload = _validate_event_payload({
-            "title": f"{task_title}（{i + 1}/{n}）",
+            "title": f"{task_title} {i + 1}/{n}",
             "description": (
-                f"AI 学习计划 {i + 1}/{n} · 共 {total_minutes} 分钟"
-                f" · 截止 {deadline:%m-%d %H:%M}"
+                f"AI 学习计划 {i + 1}/{n} 总计 {total_minutes} 分钟"
+                f" 截止 {deadline:%m-%d %H:%M}"
             ),
             "location": "",
             "start_at": b["start_at"],
@@ -459,6 +562,7 @@ def propose_study_plan(db: Session, args: dict, conversation_id: int | None = No
             entity_type="event", operation="create",
             payload=json.dumps(payload, ensure_ascii=False),
             conversation_id=conversation_id,
+            source_message_id=source_message_id,
         )
         db.add(change)
         created.append(change)
@@ -476,8 +580,9 @@ def propose_study_plan(db: Session, args: dict, conversation_id: int | None = No
     }
 
 
-# 动态重排（阶段 8）：从学习块标题剥离「（i/n）」编号得到任务名
-_BLOCK_SUFFIX_RE = re.compile(r"（\d+/\d+）$")
+# 动态重排（阶段 8）：从学习块标题剥离「 i/n」编号得到任务名
+# （用户第七轮反馈对比后定版：编号保留斜杠「 i/n」，其余符号如 * · 括号尽量少用）
+_BLOCK_SUFFIX_RE = re.compile(r"\s*\d+/\d+$")
 # 从学习块描述解析原始截止时间："... · 截止 12-14 23:00"
 _DEADLINE_RE = re.compile(r"截止 (\d{2})-(\d{2}) (\d{2}):(\d{2})")
 
@@ -505,7 +610,12 @@ def _resolve_reschedule_deadline(
     return datetime.combine(target_date + timedelta(days=7), time(23, 59))
 
 
-def propose_reschedule(db: Session, args: dict, conversation_id: int | None = None) -> dict:
+def propose_reschedule(
+    db: Session,
+    args: dict,
+    conversation_id: int | None = None,
+    source_message_id: int | None = None,
+) -> dict:
     """动态重排（"今天没完成，一键顺延"）。
 
     只重排带 plan_task 标记的 AI 学习块（课表导入、手动日程、普通 AI 提议一律不动）。
@@ -571,13 +681,14 @@ def propose_reschedule(db: Session, args: dict, conversation_id: int | None = No
             created.append(PendingChange(
                 entity_type="event", operation="delete", entity_id=e.id,
                 payload="{}", conversation_id=conversation_id,
+                source_message_id=source_message_id,
             ))
         for i, b in enumerate(blocks):
             payload = _validate_event_payload({
-                "title": f"{_BLOCK_SUFFIX_RE.sub('', task)}（{i + 1}/{n}）",
+                "title": f"{_BLOCK_SUFFIX_RE.sub('', task)} {i + 1}/{n}",
                 "description": (
-                    f"AI 重排 {i + 1}/{n} · 共 {total_minutes} 分钟"
-                    f" · 截止 {deadline:%m-%d %H:%M}"
+                    f"AI 重排 {i + 1}/{n} 总计 {total_minutes} 分钟"
+                    f" 截止 {deadline:%m-%d %H:%M}"
                 ),
                 "location": "",
                 "start_at": b["start_at"],
@@ -588,6 +699,7 @@ def propose_reschedule(db: Session, args: dict, conversation_id: int | None = No
                 entity_type="event", operation="create",
                 payload=json.dumps(payload, ensure_ascii=False),
                 conversation_id=conversation_id,
+                source_message_id=source_message_id,
             ))
         group_reports.append({
             "task": task, "minutes": total_minutes, "feasible": True,
@@ -636,7 +748,11 @@ def _series_preview(payload: dict) -> list[dict]:
     except ValidationError:
         return []
     instances = series_service.expand_patterns(
-        data.term_start, data.term_end, [p.model_dump() for p in data.patterns]
+        data.term_start,
+        data.term_end,
+        [p.model_dump() for p in data.patterns],
+        exclude_dates=set(data.exclude_dates),
+        category_id=data.category_id,
     )
     return [
         {
@@ -644,6 +760,7 @@ def _series_preview(payload: dict) -> list[dict]:
             "start_at": inst["start_at"].isoformat(timespec="seconds"),
             "end_at": inst["end_at"].isoformat(timespec="seconds"),
             "location": inst["location"],
+            "category_id": inst["category_id"],
         }
         for inst in instances
     ]
@@ -657,6 +774,13 @@ def _change_to_read(db: Session, change: PendingChange) -> dict:
     if change.entity_type == "preference":
         # 偏好变更的 before 侧 = 当前偏好全量（payload 是 after 侧补丁）
         snapshot = preferences_service.to_dict(preferences_service.get_preferences(db))
+    elif (
+        change.entity_type == "category"
+        and change.operation == "update"
+        and change.entity_id is not None
+    ):
+        cat = db.get(Category, change.entity_id)
+        snapshot = {"id": cat.id, "name": cat.name, "color": cat.color} if cat else None
     elif change.operation in ("update", "delete") and change.entity_id is not None:
         if change.entity_type == "event":
             entity = db.get(Event, change.entity_id)
@@ -674,6 +798,7 @@ def _change_to_read(db: Session, change: PendingChange) -> dict:
         "preview_events": _series_preview(payload) if change.entity_type == "series" else None,
         "status": change.status,
         "conversation_id": change.conversation_id,
+        "source_message_id": change.source_message_id,
         "created_at": change.created_at,
         "resolved_at": change.resolved_at,
     }
@@ -779,10 +904,33 @@ def _apply_change(db: Session, change: PendingChange) -> None:
         _apply_series_change(db, change, payload)
     elif change.entity_type == "preference":
         _apply_preference_change(db, change, payload)
+    elif change.entity_type == "category":
+        _apply_category_change(db, change, payload)
     else:
         raise BadRequestError(f"变更 {change.id} 的实体类型未知: {change.entity_type}")
     change.status = "accepted"
     change.resolved_at = local_now()
+
+
+def _apply_category_change(db: Session, change: PendingChange, payload: dict) -> None:
+    name = payload.get("name", "")
+    color = payload.get("color", "#5b5bd6")
+    if change.operation == "create":
+        if db.scalar(select(Category.id).where(Category.name == name)):
+            raise BadRequestError(f"分类「{name}」已存在，无法应用变更 {change.id}")
+        cat = Category(name=name, color=color)
+        db.add(cat)
+        db.flush()
+        change.applied_entity_id = cat.id
+    elif change.operation == "update":
+        cat = db.get(Category, change.entity_id)
+        if cat is None:
+            raise BadRequestError(f"目标分类 {change.entity_id} 已不存在，无法应用变更 {change.id}")
+        change.before_snapshot = json.dumps(
+            {"name": cat.name, "color": cat.color}, ensure_ascii=False
+        )
+        cat.name = name
+        cat.color = color
 
 
 def _apply_preference_change(db: Session, change: PendingChange, payload: dict) -> None:
@@ -806,8 +954,13 @@ def _apply_series_change(db: Session, change: PendingChange, payload: dict) -> N
     if change.operation != "create":
         raise BadRequestError(f"课表变更 {change.id} 仅支持 create 操作")
     data = SeriesProposePayload(**payload)  # 应用前重新校验
+    _check_category_for_apply(db, change, data.category_id)
     instances = series_service.expand_patterns(
-        data.term_start, data.term_end, [p.model_dump() for p in data.patterns]
+        data.term_start,
+        data.term_end,
+        [p.model_dump() for p in data.patterns],
+        exclude_dates=set(data.exclude_dates),
+        category_id=data.category_id,
     )
     if not instances:
         raise BadRequestError(f"课表变更 {change.id} 展开为 0 节课，无法应用")
@@ -825,6 +978,7 @@ def _apply_series_change(db: Session, change: PendingChange, payload: dict) -> N
                 title=inst["title"],
                 description=inst["notes"],
                 location=inst["location"],
+                category_id=inst["category_id"],
                 start_at=inst["start_at"],
                 end_at=inst["end_at"],
                 series_id=series.id,
@@ -956,9 +1110,26 @@ def undo_change(db: Session, change_id: int) -> dict:
         _undo_series_change(db, change)
     elif change.entity_type == "preference":
         _undo_preference_change(db, change)
+    elif change.entity_type == "category":
+        _undo_category_change(db, change)
     else:
         _undo_todo_change(db, change)
     change.status = "undone"
     change.resolved_at = local_now()
     db.commit()
     return _change_to_read(db, change)
+
+
+def _undo_category_change(db: Session, change: PendingChange) -> None:
+    if change.operation == "create":
+        cat = db.get(Category, change.applied_entity_id) if change.applied_entity_id else None
+        if cat is None:
+            raise BadRequestError(f"变更 {change.id} 创建的分类已不存在，无法撤销")
+        db.delete(cat)  # 关联日程的 category_id 由外键 SET NULL
+    elif change.operation == "update":
+        cat = db.get(Category, change.entity_id)
+        if cat is None:
+            raise BadRequestError(f"目标分类 {change.entity_id} 已不存在，无法撤销变更 {change.id}")
+        snap = json.loads(change.before_snapshot or "{}")
+        cat.name = snap.get("name", cat.name)
+        cat.color = snap.get("color", cat.color)

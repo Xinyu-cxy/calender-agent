@@ -18,6 +18,12 @@ class Conversation(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(default=1, index=True)
     title: Mapped[str] = mapped_column(String(100), default="")  # 取首条用户消息前 20 字
+    # 外部渠道会话绑定（阶段 9 企业微信）：如 "wecom:<FromUserName>"；网页会话为 NULL。
+    # 唯一索引 = 每个渠道用户至多一个「当前活跃」会话；「新对话」命令解绑（置 NULL，
+    # SQLite/多数库的唯一约束允许多个 NULL），旧会话保留在历史里。
+    channel_key: Mapped[str | None] = mapped_column(
+        String(100), unique=True, nullable=True, index=True
+    )
     created_at: Mapped[datetime] = mapped_column(default=local_now)
     updated_at: Mapped[datetime] = mapped_column(default=local_now, onupdate=local_now)
 

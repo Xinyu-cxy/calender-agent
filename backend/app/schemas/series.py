@@ -21,9 +21,13 @@ class SeriesProposePayload(BaseModel):
     """propose_series_events 的完整入参，也是 PendingChange.payload 的存储格式。"""
 
     series_name: str = Field(min_length=1, max_length=100)
+    category_id: int | None = Field(default=None, ge=1)
     term_start: date  # 学期第一周周一
     term_end: date
     patterns: list[SeriesPattern] = Field(min_length=1, max_length=50)
+    # 整天跳过的具体日期（单日停课/放假，如运动会）：模型从校历语义识别、
+    # 展开算法确定性跳过；随 payload 持久化，提议试算/预览/接受三处口径一致
+    exclude_dates: list[date] = Field(default_factory=list, max_length=100)
 
     @model_validator(mode="after")
     def _check_range(self) -> "SeriesProposePayload":

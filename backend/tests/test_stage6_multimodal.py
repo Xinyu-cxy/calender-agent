@@ -63,6 +63,23 @@ def test_expand_skips_invalid_patterns():
     assert expand_patterns(date(2026, 9, 7), date(2026, 9, 1), []) == []  # 止早于起
 
 
+def test_expand_exclude_dates():
+    """单日停课/放假整天跳过（运动会场景）：被排除日不产生任何实例，其余照常。"""
+    patterns = [
+        {"title": "高数", "weekday": 1, "start_time": "08:00", "end_time": "09:40"},
+        {"title": "英语", "weekday": 3, "start_time": "10:00", "end_time": "11:40"},
+    ]
+    # 09-07 周一、09-09 周三、09-14 周一、09-16 周三 → 不排除是 4 节
+    out = expand_patterns(
+        date(2026, 9, 7),
+        date(2026, 9, 20),
+        patterns,
+        exclude_dates={date(2026, 9, 9)},
+    )
+    dates = sorted(i["start_at"].date().isoformat() for i in out)
+    assert dates == ["2026-09-07", "2026-09-14", "2026-09-16"]
+
+
 # ---- 视觉结果解析（不真调 VL 模型）----
 
 
@@ -180,6 +197,60 @@ def test_propose_series_accept_undo(client: TestClient, db_session):
     assert db_session.query(EventSeries).count() == 0
 
 
+def test_propose_series_assigns_existing_category(client: TestClient, db_session):
+    category_response = client.post(
+        "/api/categories", json={"name": "课程", "color": "#5b5bd6"}
+    )
+    assert category_response.status_code == 201
+    category_id = category_response.json()["id"]
+    out = json.loads(
+        execute_tool(
+            db_session,
+            "propose_series_events",
+            json.dumps({**SERIES_ARGS, "category_id": category_id}, ensure_ascii=False),
+        )
+    )
+    assert out["proposed"] == 1
+    change_id = out["change_ids"][0]
+
+    pending = client.get("/api/changes", params={"status": "pending"}).json()
+    series_change = next(change for change in pending if change["id"] == change_id)
+    assert all(
+        event["category_id"] == category_id for event in series_change["preview_events"]
+    )
+    assert out["category_id"] == category_id
+    assert out["category_name"] == "课程"
+
+    assert client.post(f"/api/changes/{change_id}/accept").status_code == 200
+    events = db_session.query(Event).all()
+    assert len(events) == 5
+    assert all(event.category_id == category_id for event in events)
+
+
+def test_propose_series_without_category_stays_uncategorized_even_if_course_category_exists(
+    client: TestClient, db_session
+):
+    category_response = client.post(
+        "/api/categories", json={"name": "课程", "color": "#5b5bd6"}
+    )
+    assert category_response.status_code == 201
+
+    out = json.loads(
+        execute_tool(db_session, "propose_series_events", json.dumps(SERIES_ARGS))
+    )
+    assert out["proposed"] == 1
+    assert out["category_id"] is None
+    change_id = out["change_ids"][0]
+
+    pending = client.get("/api/changes", params={"status": "pending"}).json()
+    series_change = next(change for change in pending if change["id"] == change_id)
+    assert all(event["category_id"] is None for event in series_change["preview_events"])
+
+    assert client.post(f"/api/changes/{change_id}/accept").status_code == 200
+    events = db_session.query(Event).all()
+    assert all(event.category_id is None for event in events)
+
+
 def test_propose_series_validation(db_session):
     bad_range = json.loads(execute_tool(db_session, "propose_series_events", json.dumps({
         "series_name": "x", "term_start": "2026-09-07", "term_end": "2026-09-01",
@@ -194,6 +265,44 @@ def test_propose_series_validation(db_session):
     }, ensure_ascii=False)))
     assert empty["proposed"] == 0
     assert "展开" in empty["errors"][0]["error"]
+
+
+def test_propose_series_exclude_dates_roundtrip(client: TestClient, db_session):
+    """exclude_dates 随 payload 持久化：提议试算 / 预览 / 接受三处展开口径一致。
+
+    真实场景（2026-12-08 用户反馈）：校历识别出运动会单日停课，
+    必须在同一轮提议里排除，而不是导入后让用户手动删。
+    """
+    args = {
+        **SERIES_ARGS,
+        # SERIES_ARGS 两周共 5 节；排除 09-09（周三，数据结构那天）→ 4 节
+        "exclude_dates": ["2026-09-09"],
+    }
+    out = json.loads(execute_tool(
+        db_session, "propose_series_events", json.dumps(args, ensure_ascii=False)
+    ))
+    assert out["proposed"] == 1
+    assert out["instance_count"] == 4
+    cid = out["change_ids"][0]
+
+    listing = client.get("/api/changes", params={"status": "pending"}).json()
+    series_change = next(c for c in listing if c["id"] == cid)
+    assert len(series_change["preview_events"]) == 4
+    assert all(not p["start_at"].startswith("2026-09-09") for p in series_change["preview_events"])
+
+    # 接受：payload 往返（date → 字符串 → date）后排除仍生效
+    assert client.post(f"/api/changes/{cid}/accept").status_code == 200
+    events = db_session.query(Event).all()
+    assert len(events) == 4
+    assert not any(e.start_at.date() == date(2026, 9, 9) for e in events)
+
+
+def test_propose_series_exclude_dates_invalid(db_session):
+    """非法日期格式走参数校验失败路径，不生成变更。"""
+    bad = json.loads(execute_tool(db_session, "propose_series_events", json.dumps({
+        **SERIES_ARGS, "exclude_dates": ["不是日期"],
+    }, ensure_ascii=False)))
+    assert bad["proposed"] == 0 and bad["errors"]
 
 
 # ---- 带图片的对话全链路（假 LLM：analyze_image -> propose -> 预览）----
@@ -226,12 +335,20 @@ def test_chat_with_image_full_chain(client: TestClient, db_session, uploads_tmp,
     monkeypatch.setattr(loop_module.llm, "get_llm_client", lambda: fake)
     monkeypatch.setattr("app.agent.llm.call_vision", lambda b64, mime, prompt: vision_json)
 
-    with client.stream("POST", "/api/chat", json={
-        "message": "图里是个会议通知，帮我加到日历",
-        "image_ids": [up["id"]],
-    }) as resp:
-        assert resp.status_code == 200
-        body = "".join(resp.iter_text())
+    stream = loop_module.agent_stream(
+        None, "图里是个会议通知，帮我加到日历", image_ids=[up["id"]]
+    )
+    chunks = []
+    for chunk in stream:
+        chunks.append(chunk)
+        if "event: changes_proposed" in chunk:
+            break
+    proposal = next(chunk for chunk in chunks if "event: changes_proposed" in chunk)
+    change_id = json.loads(proposal.split("data: ", 1)[1])["change_ids"][0]
+    assert client.post(f"/api/changes/{change_id}/accept").status_code == 200
+    chunks.extend(stream)
+    body = "".join(chunks)
+    stream.close()
 
     assert "event: changes_proposed" in body
 
@@ -246,8 +363,10 @@ def test_chat_with_image_full_chain(client: TestClient, db_session, uploads_tmp,
     tool_msg = next(m for m in second["messages"] if m["role"] == "tool")
     assert "项目评审会" in tool_msg["content"]
 
-    # 落库：一条 pending 变更，日历零写入
-    assert db_session.query(Event).count() == 0
+    # 选择接受后才写入日历，Agent 随后生成最终回复
+    events = db_session.query(Event).all()
+    assert len(events) == 1
+    assert events[0].title == "项目评审会"
 
 
 def test_llm_messages_replay_keeps_image_annotation(db_session):

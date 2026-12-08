@@ -94,7 +94,8 @@ def test_statistics_tool(db_session):
 
 
 def test_block_suffix_regex():
-    assert _BLOCK_SUFFIX_RE.sub("", "复习高数（3/7）") == "复习高数"
+    assert _BLOCK_SUFFIX_RE.sub("", "复习高数 3/7") == "复习高数"
+    assert _BLOCK_SUFFIX_RE.sub("", "复习高数") == "复习高数"  # 无后缀不变
     assert _BLOCK_SUFFIX_RE.sub("", "普通日程") == "普通日程"
 
 
@@ -122,8 +123,8 @@ def _make_study_blocks(db_session, task="复习高数", n=2):
     ids = []
     for i in range(n):
         ev = Event(
-            title=f"{task}（{i + 1}/{n}）",
-            description=f"AI 学习计划 {i + 1}/{n} · 共 {60 * n} 分钟 · 截止 {deadline:%m-%d %H:%M}",
+            title=f"{task} {i + 1}/{n}",
+            description=f"AI 学习计划 {i + 1}/{n} 总计 {60 * n} 分钟 截止 {deadline:%m-%d %H:%M}",
             start_at=today + timedelta(hours=i),
             end_at=today + timedelta(hours=i, minutes=50),
             source="agent",
@@ -167,7 +168,7 @@ def test_reschedule_full_flow(client: TestClient, db_session):
         assert client.post(f"/api/changes/{cid}/undo").status_code == 200
     restored = client.get("/api/events").json()
     assert len(restored) == 2
-    assert {e["title"] for e in restored} == {"复习高数（1/2）", "复习高数（2/2）"}
+    assert {e["title"] for e in restored} == {"复习高数 1/2", "复习高数 2/2"}
 
 
 def test_reschedule_ignores_manual_and_series_events(db_session):

@@ -37,6 +37,12 @@ export function describeChange(c: PendingChangeDTO): string {
   if (c.entity_type === 'preference') {
     return '更新学习偏好'
   }
+  if (c.entity_type === 'category') {
+    const name = c.payload.name ?? ''
+    return c.operation === 'create'
+      ? `新建分类「${name}」`
+      : `修改分类「${c.entity_snapshot?.name ?? name}」`
+  }
   const entityZh = c.entity_type === 'event' ? '日程' : '待办'
   const opZh = c.operation === 'create' ? '新建' : c.operation === 'update' ? '修改' : '删除'
   // create 的标题在 payload；update/delete 的标题在目标快照
@@ -83,6 +89,18 @@ export function diffLines(c: PendingChangeDTO): DiffLine[] {
     const lines: DiffLine[] = []
     if (p.term_start && p.term_end) {
       lines.push({ label: '学期', after: `${p.term_start} ~ ${p.term_end}` })
+    }
+    return lines
+  }
+  if (c.entity_type === 'category') {
+    if (c.operation !== 'update') return []
+    const lines: DiffLine[] = []
+    const s = (c.entity_snapshot ?? {}) as Record<string, unknown>
+    if (c.payload.name && c.payload.name !== s.name) {
+      lines.push({ label: '名称', before: String(s.name ?? ''), after: c.payload.name })
+    }
+    if (c.payload.color && c.payload.color !== s.color) {
+      lines.push({ label: '颜色', before: String(s.color ?? ''), after: c.payload.color })
     }
     return lines
   }
@@ -137,6 +155,49 @@ export function diffLines(c: PendingChangeDTO): DiffLine[] {
     lines.push({ label: '状态', before: zh(s.status), after: zh(p.status) })
   }
   return lines
+}
+
+/** 一批变更的聚合描述（只写数量不写标题，用户要求）：「新建 3 日程，删除 1 待办」 */
+export function summarizeChangeBatch(list: PendingChangeDTO[]): string {
+  const counts = new Map<string, { op: string; entity: string; n: number }>()
+  for (const c of list) {
+    const entity =
+      c.entity_type === 'todo' ? '待办' : c.entity_type === 'preference' ? '偏好' : '日程'
+    const op = c.operation === 'create' ? '新建' : c.operation === 'delete' ? '删除' : '修改'
+    // 课表批量按实例数计（"新建 66 日程"比"新建 1 日程"更真实）
+    let n = 1
+    if (c.entity_type === 'series') {
+      n = c.payload.instance_count ?? c.preview_events?.length ?? 1
+    }
+    const key = `${op}${entity}`
+    const prev = counts.get(key)
+    counts.set(key, { op, entity, n: (prev?.n ?? 0) + n })
+  }
+  return Array.from(counts.values())
+    .map(({ op, entity, n }) => `${op} ${n} ${entity}`)
+    .join('，')
+}
+
+/** 只保留最近一条产生变更的用户消息；旧记录无消息关联时兼容显示整组。 */
+export function mostRecentMessageChanges(list: PendingChangeDTO[]): PendingChangeDTO[] {
+  const latestMessageId = list.reduce(
+    (latest, change) => Math.max(latest, change.source_message_id ?? 0),
+    0,
+  )
+  return latestMessageId === 0
+    ? list
+    : list.filter((change) => change.source_message_id === latestMessageId)
+}
+
+/** 当前对话未确认的变更；新对话不继承旧对话的待确认列表。 */
+export function pendingChangesForConversation(
+  list: PendingChangeDTO[],
+  conversationId: number | null,
+): PendingChangeDTO[] {
+  if (conversationId == null) return []
+  return list.filter(
+    (change) => change.status === 'pending' && change.conversation_id === conversationId,
+  )
 }
 
 /** 预览块在时间轴上的定位区间：create/update 用 payload 优先，delete 用快照。 */

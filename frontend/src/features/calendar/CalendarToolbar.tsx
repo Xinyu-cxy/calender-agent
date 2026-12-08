@@ -1,5 +1,9 @@
-/** 日历工具栏：视图切换（日/周/月）、翻页、回到今天、新建日程。
- *  2026-12-05 用户反馈：分类不在顶部展示（筛选 chips 已移除）。 */
+/**
+ * 日历工具栏 —— 一体式日历卡片的头部（不再是独立悬浮胶囊）。
+ * 待办开关、Todo 浮层已移除（待办固定驻留在右侧面板上方 1/3）。
+ * 左右箭头在所有视图都保留：月视图下按箭头 = 标准月与月之间的精确跳动，
+ * 而滚轮是无缝连续滚动（见 MonthView）。
+ */
 import { addDays, addHours, format, startOfWeek } from 'date-fns'
 import { zhCN } from 'date-fns/locale'
 import { parseDateOnly, toInputValue } from '../../api/datetime'
@@ -12,6 +16,7 @@ export function CalendarToolbar() {
   const view = useUiStore((s) => s.view)
   const currentDate = useUiStore((s) => s.currentDate)
   const setView = useUiStore((s) => s.setView)
+  const setCurrentDate = useUiStore((s) => s.setCurrentDate)
   const navigate = useUiStore((s) => s.navigate)
   const goToday = useUiStore((s) => s.goToday)
   const openCreateDialog = useUiStore((s) => s.openCreateDialog)
@@ -39,7 +44,7 @@ export function CalendarToolbar() {
   return (
     <header className="toolbar">
       <div className="toolbar-group">
-        <button type="button" className="btn" onClick={goToday}>
+        <button type="button" className="btn btn--pill" onClick={goToday}>
           今天
         </button>
         <button type="button" className="btn btn--icon" onClick={() => navigate(-1)} title="上一页">
@@ -52,7 +57,16 @@ export function CalendarToolbar() {
       </div>
 
       <div className="toolbar-group toolbar-right">
-        <button type="button" className="btn btn--primary" onClick={handleNewEvent}>
+        <input
+          type="date"
+          className="date-input"
+          value={currentDate}
+          onChange={(e) => {
+            if (e.target.value) setCurrentDate(e.target.value)
+          }}
+          aria-label="选择日期"
+        />
+        <button type="button" className="btn" onClick={handleNewEvent}>
           + 新建日程
         </button>
         <div className="view-switch">

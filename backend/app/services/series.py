@@ -12,13 +12,27 @@ term_start 应为学期第一周的周一（模型在澄清时负责确认这一
 from datetime import date, datetime, time, timedelta
 
 
-def expand_patterns(term_start: date, term_end: date, patterns: list[dict]) -> list[dict]:
-    """展开为实例列表：[{title, weekday, start_at, end_at, location, weeks_parity, notes}]"""
+def expand_patterns(
+    term_start: date,
+    term_end: date,
+    patterns: list[dict],
+    exclude_dates: set[date] | None = None,
+    category_id: int | None = None,
+) -> list[dict]:
+    """展开为实例列表：[{title, weekday, start_at, end_at, location, weeks_parity, notes}]
+
+    exclude_dates：整天跳过的具体日期集合（单日停课/放假，如运动会当天）。
+    分工遵循混合规划铁律：哪天停课由模型做语义判断（从校历/图片识别），
+    跳过动作由本算法确定性执行——排除必须在提议当轮完成，不留「事后手动删」。
+    """
     out: list[dict] = []
     if term_end < term_start:
         return out
     day = term_start
     while day <= term_end:
+        if exclude_dates and day in exclude_dates:
+            day += timedelta(days=1)
+            continue
         week_no = (day - term_start).days // 7 + 1
         iso_weekday = day.isoweekday()  # 1=周一 ... 7=周日
         for p in patterns:
@@ -43,6 +57,7 @@ def expand_patterns(term_start: date, term_end: date, patterns: list[dict]) -> l
                 "start_at": start_dt,
                 "end_at": end_dt,
                 "location": p.get("location") or "",
+                "category_id": category_id,
                 "weeks_parity": parity,
                 "notes": p.get("notes") or "",
             })

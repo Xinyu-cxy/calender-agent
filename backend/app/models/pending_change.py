@@ -25,6 +25,10 @@ class PendingChange(Base):
     conversation_id: Mapped[int | None] = mapped_column(
         ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    # 触发本批变更的用户消息，用于按单条消息聚合与撤销
+    source_message_id: Mapped[int | None] = mapped_column(
+        ForeignKey("messages.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     entity_type: Mapped[str] = mapped_column(String(20))  # event | todo
     operation: Mapped[str] = mapped_column(String(10), index=True)  # create | update | delete
     entity_id: Mapped[int | None] = mapped_column(nullable=True)  # update/delete 的目标实体 id

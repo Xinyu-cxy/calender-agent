@@ -40,6 +40,21 @@ describe('historyToItems', () => {
     expect(summarizeToolResult('query_todos', 'not-json')).toBe('执行完成')
   })
 
+  it('已处理变更的摘要反映用户最终选择', () => {
+    expect(
+      summarizeToolResult(
+        'propose_event_changes',
+        '{"user_resolution":{"decision":"accepted"}}',
+      ),
+    ).toBe('用户已接受变更')
+    expect(
+      summarizeToolResult(
+        'propose_event_changes',
+        '{"user_resolution":{"decision":"rejected"}}',
+      ),
+    ).toBe('用户已拒绝变更')
+  })
+
   it('带图片的用户消息还原 imageIds', () => {
     const items = historyToItems([
       msg({ role: 'user', content: '看看这张课表', image_ids_json: '[3,7]' }),

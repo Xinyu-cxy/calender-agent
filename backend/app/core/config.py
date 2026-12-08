@@ -36,6 +36,29 @@ class Settings(BaseSettings):
     llm_model: str = "qwen-plus"  # 文本理解 / 工具调用主力模型
     llm_vision_model: str = "qwen-vl-plus"  # 截图识别用视觉模型（阶段 6 使用）
 
+    # ---- 企业微信渠道（阶段 9）----
+    # 自建应用凭证：企业微信管理后台 →「应用管理」→ 自建应用（AgentId/Secret），
+    # CorpID 在「我的企业」页；Token/EncodingAESKey 在应用「接收消息」设置里生成。
+    # corp_id/token/aes_key 任一缺失 = 渠道未启用（/api/wecom/callback 返回 404）。
+    # 全部是敏感信息，写 .env，绝不提交 git。
+    wecom_corp_id: str = ""
+    wecom_agent_id: int = 0
+    wecom_secret: str = ""
+    wecom_token: str = ""
+    wecom_encoding_aes_key: str = ""
+    # 允许使用的成员白名单（逗号分隔的企业微信账号）；留空 = 企业内全员可用
+    wecom_allow_users: str = ""
+    # 智能机器人长连接渠道（阶段 9 v2）：管理后台创建 API 模式机器人并选「长连接」后
+    # 在机器人 API 设置里获取 BotID 与长连接专用 Secret；两者齐全即自动启用长连接客户端。
+    # 该渠道不需要公网域名/备案（本机主动出站 WebSocket），与自建应用回调渠道可并存。
+    wecom_bot_id: str = ""
+    wecom_bot_secret: str = ""
+    # 企微渠道对话默认自动模式（用户 2026-12-08 指定）：提议后立即由系统接受，
+    # 仍走 PendingChange 通道（保审计与撤销，网页端「最近已应用」可撤销）
+    wecom_auto_mode: bool = True
+    # 企业微信 API 根地址（一般不改；单测/代理场景可覆盖）
+    wecom_api_base: str = "https://qyapi.weixin.qq.com"
+
 
 @lru_cache
 def get_settings() -> Settings:

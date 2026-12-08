@@ -19,10 +19,11 @@ Function Calling 的本质：把「有哪些函数可用、参数长什么样」
 import json
 from datetime import datetime
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.agent import vision
-from app.models import Event, Todo
+from app.models import Category, Event, Todo
 from app.services import changes as changes_service
 from app.services import conflicts as conflicts_service
 from app.services import documents as documents_service
@@ -125,6 +126,54 @@ TOOLS_SCHEMA: list[dict] = [
                     },
                 },
                 "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "query_categories",
+            "description": (
+                "查询用户已有的全部分类（id/名称/颜色）。给日程挂分类、或判断是否需要"
+                "新建分类之前先调用本工具。"
+            ),
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "propose_category_changes",
+            "description": (
+                "提议分类变更：create=新建分类（name+颜色#RRGGBB）、update=改名/改色"
+                "（需 category_id）。生成待确认预览，用户确认后生效。"
+                "用户提到新分类、或现有分类都不合适时使用；颜色按语义选一个协调的色值。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "changes": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "operation": {
+                                    "type": "string",
+                                    "enum": ["create", "update"],
+                                    "description": "create=新建 / update=改名改色",
+                                },
+                                "category_id": {
+                                    "type": "integer",
+                                    "description": "update 必填：目标分类 id",
+                                },
+                                "name": {"type": "string", "description": "分类名称"},
+                                "color": {"type": "string", "description": "颜色 #RRGGBB"},
+                            },
+                            "required": ["operation", "name"],
+                        },
+                    },
+                },
+                "required": ["changes"],
             },
         },
     },
@@ -296,7 +345,11 @@ TOOLS_SCHEMA: list[dict] = [
                 "提议整批重复日程（如整学期课表）：给出学期起止日期 + 每周模式，"
                 "由系统确定性展开为具体日程（自动处理单双周），整组作为一个待确认预览。"
                 "调用前必须先确认 term_start（学期第一周周一）、term_end；"
-                "缺少时用 ask_user 询问，不要猜。生成的是【待确认预览】，用户确认后整组写入。"
+                "缺少时用 ask_user 询问，不要猜。校历/图片中识别出的单日停课或放假"
+                "（运动会、节假日调休等）必须放入 exclude_dates 由系统展开时自动跳过，"
+                "严禁导入后再让用户手动删除。生成的是【待确认预览】，用户确认后整组写入。"
+                "可选 category_id 必须来自 query_categories 的真实结果；"
+                "省略 category_id 时保持未分类，不会自动套用任何分类。"
             ),
             "parameters": {
                 "type": "object",
@@ -310,6 +363,10 @@ TOOLS_SCHEMA: list[dict] = [
                         "description": "学期第一周周一，格式 YYYY-MM-DD",
                     },
                     "term_end": {"type": "string", "description": "学期结束日期，格式 YYYY-MM-DD"},
+                    "category_id": {
+                        "type": "integer",
+                        "description": "整批课程的分类 ID；必须是 query_categories 返回的真实 ID",
+                    },
                     "patterns": {
                         "type": "array",
                         "description": "每周重复模式列表",
@@ -333,6 +390,15 @@ TOOLS_SCHEMA: list[dict] = [
                             },
                             "required": ["title", "weekday", "start_time", "end_time"],
                         },
+                    },
+                    "exclude_dates": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": (
+                            "整天跳过的具体日期列表，格式 YYYY-MM-DD。"
+                            "校历/图片/用户提到的单日停课或放假（如运动会当天、"
+                            "节假日调休）必须填这里，展开课表时自动跳过这些日期"
+                        ),
                     },
                 },
                 "required": ["series_name", "term_start", "term_end", "patterns"],
@@ -518,6 +584,30 @@ def _query_todos(db: Session, args: dict, context: dict | None = None) -> str:
     )
 
 
+def _query_categories(db: Session, args: dict, context: dict | None = None) -> str:
+    cats = list(db.scalars(select(Category).order_by(Category.id)))
+    return json.dumps(
+        {
+            "count": len(cats),
+            "categories": [{"id": c.id, "name": c.name, "color": c.color} for c in cats],
+        },
+        ensure_ascii=False,
+    )
+
+
+def _propose_category_changes(db: Session, args: dict, context: dict | None = None) -> str:
+    changes = args.get("changes")
+    if not isinstance(changes, list) or not changes:
+        return json.dumps({"error": "changes 必须是非空数组"}, ensure_ascii=False)
+    result = changes_service.propose_category_changes(
+        db,
+        changes,
+        conversation_id=(context or {}).get("conversation_id"),
+        source_message_id=(context or {}).get("source_message_id"),
+    )
+    return json.dumps(result, ensure_ascii=False)
+
+
 def _analyze_image(db: Session, args: dict, context: dict | None = None) -> str:
     image_id = args.get("image_id")
     if image_id is None:
@@ -632,7 +722,10 @@ def _propose_event_changes(db: Session, args: dict, context: dict | None = None)
     if not isinstance(changes, list) or not changes:
         return json.dumps({"error": "changes 必须是非空数组"}, ensure_ascii=False)
     result = changes_service.propose_event_changes(
-        db, changes, conversation_id=(context or {}).get("conversation_id")
+        db,
+        changes,
+        conversation_id=(context or {}).get("conversation_id"),
+        source_message_id=(context or {}).get("source_message_id"),
     )
     return json.dumps(result, ensure_ascii=False)
 
@@ -642,14 +735,20 @@ def _propose_todo_changes(db: Session, args: dict, context: dict | None = None) 
     if not isinstance(changes, list) or not changes:
         return json.dumps({"error": "changes 必须是非空数组"}, ensure_ascii=False)
     result = changes_service.propose_todo_changes(
-        db, changes, conversation_id=(context or {}).get("conversation_id")
+        db,
+        changes,
+        conversation_id=(context or {}).get("conversation_id"),
+        source_message_id=(context or {}).get("source_message_id"),
     )
     return json.dumps(result, ensure_ascii=False)
 
 
 def _propose_series_events(db: Session, args: dict, context: dict | None = None) -> str:
     result = changes_service.propose_series(
-        db, args, conversation_id=(context or {}).get("conversation_id")
+        db,
+        args,
+        conversation_id=(context or {}).get("conversation_id"),
+        source_message_id=(context or {}).get("source_message_id"),
     )
     return json.dumps(result, ensure_ascii=False)
 
@@ -657,21 +756,30 @@ def _propose_series_events(db: Session, args: dict, context: dict | None = None)
 def _propose_preferences(db: Session, args: dict, context: dict | None = None) -> str:
     patch = {k: v for k, v in args.items() if v is not None}
     result = changes_service.propose_preferences(
-        db, patch, conversation_id=(context or {}).get("conversation_id")
+        db,
+        patch,
+        conversation_id=(context or {}).get("conversation_id"),
+        source_message_id=(context or {}).get("source_message_id"),
     )
     return json.dumps(result, ensure_ascii=False)
 
 
 def _propose_study_plan(db: Session, args: dict, context: dict | None = None) -> str:
     result = changes_service.propose_study_plan(
-        db, args, conversation_id=(context or {}).get("conversation_id")
+        db,
+        args,
+        conversation_id=(context or {}).get("conversation_id"),
+        source_message_id=(context or {}).get("source_message_id"),
     )
     return json.dumps(result, ensure_ascii=False)
 
 
 def _propose_reschedule(db: Session, args: dict, context: dict | None = None) -> str:
     result = changes_service.propose_reschedule(
-        db, args, conversation_id=(context or {}).get("conversation_id")
+        db,
+        args,
+        conversation_id=(context or {}).get("conversation_id"),
+        source_message_id=(context or {}).get("source_message_id"),
     )
     return json.dumps(result, ensure_ascii=False)
 
@@ -679,6 +787,8 @@ def _propose_reschedule(db: Session, args: dict, context: dict | None = None) ->
 _REGISTRY = {
     "query_events": _query_events,
     "query_todos": _query_todos,
+    "query_categories": _query_categories,
+    "propose_category_changes": _propose_category_changes,
     "analyze_image": _analyze_image,
     "analyze_document": _analyze_document,
     "scan_free_slots": _scan_free_slots,

@@ -11,6 +11,7 @@ import type { ChangeEvent, FormEvent, KeyboardEvent } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import type { UploadDTO } from '../../api/types'
+import { ChangeCards } from '../changes/ChangeCards'
 import { streamChat } from './api'
 import type { ChatItem } from './history'
 import { TOOL_LABELS, historyToItems } from './history'
@@ -39,6 +40,7 @@ export function CopilotPanel() {
   // 默认关闭，选择持久化到 localStorage
   const [autoMode, setAutoMode] = useState<boolean>(() => localStorage.getItem(AUTO_MODE_KEY) === '1')
   const listRef = useRef<HTMLDivElement>(null)
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
   // 标记「会话 id 来自正在进行的流」：此时消息已在本地 state 里，跳过历史加载，
   // 否则会用中途的数据库转录覆盖正在流式渲染的画面
   const liveConvRef = useRef(false)
@@ -125,7 +127,16 @@ export function CopilotPanel() {
     const atts = attachments
     setInput('')
     setAttachments([])
+    if (textareaRef.current) textareaRef.current.style.height = 'auto'
     void submitMessage(text, atts)
+  }
+
+  /** 单行起、随内容自动长高（上限 140px），还原参考图的输入条形态 */
+  function handleInputChange(e: ChangeEvent<HTMLTextAreaElement>) {
+    setInput(e.target.value)
+    const el = e.target
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 140)}px`
   }
 
   /** 发送一条消息（输入框提交与澄清选项点击共用）；atts 为已上传的附件（图片/PDF） */
@@ -183,6 +194,12 @@ export function CopilotPanel() {
             setItems((prev) => {
               const next = [...prev]
               if (status === 'start') {
+                const last = next[next.length - 1]
+                if (last?.kind === 'assistant' && last.streaming) {
+                  const text = last.text.trimEnd()
+                  if (text) next[next.length - 1] = { ...last, text, streaming: false }
+                  else next.pop()
+                }
                 next.push({ kind: 'tool', name, status: 'start' })
               } else {
                 // 找到最近一个同名 start chip，标记完成并附上摘要
@@ -223,15 +240,38 @@ export function CopilotPanel() {
             void queryClient.invalidateQueries({ queryKey: ['events'] })
             void queryClient.invalidateQueries({ queryKey: ['todos'] })
             const count = Number(data.count ?? 0)
+            const summary =
+              typeof data.summary === 'string'
+                ? data.summary
+                : `${count} 条变更已生效（可在变更卡片撤销）`
             setItems((prev) => [
               ...prev,
               {
                 kind: 'tool',
                 name: 'auto_apply',
                 status: 'end',
-                summary: `${count} 条变更已生效（可在变更卡片撤销）`,
+                summary,
               },
             ])
+            break
+          }
+          case 'changes_resolved': {
+            void queryClient.invalidateQueries({ queryKey: ['changes'] })
+            void queryClient.invalidateQueries({ queryKey: ['events'] })
+            void queryClient.invalidateQueries({ queryKey: ['todos'] })
+            const tool = String(data.tool ?? '')
+            const summary = String(data.summary ?? '')
+            setItems((prev) => {
+              const next = [...prev]
+              for (let i = next.length - 1; i >= 0; i--) {
+                const item = next[i]
+                if (item.kind === 'tool' && item.name === tool && item.status === 'end') {
+                  next[i] = { ...item, summary }
+                  break
+                }
+              }
+              return next
+            })
             break
           }
           case 'error':
@@ -268,16 +308,16 @@ export function CopilotPanel() {
   return (
     <section className="copilot-panel">
       <header className="copilot-head">
-        <h2>🤖 AI Copilot</h2>
+        <label
+          className="auto-toggle"
+          title="自动模式：AI 提议的变更直接生效，无需手动确认（仍可撤销）"
+        >
+          自动
+          <input type="checkbox" checked={autoMode} onChange={handleAutoToggle} disabled={busy} />
+        </label>
         <div className="copilot-head-actions">
-          <label
-            className={autoMode ? 'auto-toggle auto-toggle--on' : 'auto-toggle'}
-            title="自动模式：AI 提议的变更直接生效，无需手动确认（仍可在变更卡片中撤销）"
-          >
-            <input type="checkbox" checked={autoMode} onChange={handleAutoToggle} disabled={busy} />
-            自动
-          </label>
-          <button type="button" className="btn btn--mini" onClick={handleNewConversation} disabled={busy}>
+          {/* 与「今天」按钮同规格（.btn 默认尺寸） */}
+          <button type="button" className="btn" onClick={handleNewConversation} disabled={busy}>
             新对话
           </button>
         </div>
@@ -285,11 +325,7 @@ export function CopilotPanel() {
 
       <div className="copilot-messages" ref={listRef}>
         {items.length === 0 && (
-          <p className="copilot-hint">
-            问我「明天有什么安排？」，或用 📎 上传课表/会议通知截图让我识别导入。
-            <br />
-            所有变更都会先生成预览，确认后才会写入日历。
-          </p>
+          <div className="copilot-greeting">我该如何让你的一天井井有条？</div>
         )}
         {items.map((item, i) => {
           switch (item.kind) {
@@ -366,6 +402,9 @@ export function CopilotPanel() {
         })}
       </div>
 
+      {/* 变更确认区：待确认卡片 + 本次对话已应用（聚合+整批撤销），紧贴输入框上方 */}
+      <ChangeCards conversationId={conversationId} />
+
       {attachments.length > 0 && (
         <div className="attach-previews">
           {attachments.map((a) => (
@@ -389,6 +428,7 @@ export function CopilotPanel() {
         </div>
       )}
 
+      {/* 参考 Gemini 输入条：圆角容器内 [＋附件(左)] [文本] [圆形发送]，按钮同高 */}
       <form className="copilot-input" onSubmit={handleSend}>
         <input
           ref={fileInputRef}
@@ -400,28 +440,43 @@ export function CopilotPanel() {
         />
         <button
           type="button"
-          className="attach-btn"
+          className="input-icon-btn"
           title="附加图片或 PDF（课表 / 会议通知 / 作业文档）"
           disabled={busy || uploading}
           onClick={() => fileInputRef.current?.click()}
         >
-          {uploading ? '⏳' : '📎'}
+          {uploading ? '…' : '+'}
         </button>
         <textarea
-          rows={2}
+          ref={textareaRef}
+          rows={1}
           value={input}
-          onChange={(e) => setInput(e.target.value)}
+          onChange={handleInputChange}
           onKeyDown={handleKeyDown}
-          placeholder="输入消息，Enter 发送；📎 可附截图或作业 PDF"
           maxLength={4000}
           aria-label="给 AI 助手发消息"
         />
         <button
           type="submit"
-          className="btn btn--primary"
+          className="send-btn"
+          title="发送"
           disabled={busy || uploading || !input.trim()}
         >
-          {busy ? '思考中…' : '发送'}
+          {/* 粗描边箭头，比文本 ↑ 更饱满 */}
+          <svg
+            viewBox="0 0 16 16"
+            width="15"
+            height="15"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.4"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M8 13V3.2" />
+            <path d="M3.6 7.4 8 3l4.4 4.4" />
+          </svg>
         </button>
       </form>
     </section>

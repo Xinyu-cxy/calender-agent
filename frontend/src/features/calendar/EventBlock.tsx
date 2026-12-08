@@ -9,7 +9,7 @@ import type { CSSProperties } from 'react'
 import { format } from 'date-fns'
 import { apiToLocal } from '../../api/datetime'
 import type { PendingChangeDTO } from '../../api/types'
-import { useAcceptChange, useRejectChange } from '../changes/hooks'
+import { useAcceptChange, useIsChangeActionPending, useRejectChange } from '../changes/hooks'
 import type { DayEventPosition } from './layout'
 
 interface Props {
@@ -22,6 +22,7 @@ interface Props {
 export function EventBlock({ position, onClick, pendingDelete }: Props) {
   const accept = useAcceptChange()
   const reject = useRejectChange()
+  const changeActionBusy = useIsChangeActionPending()
 
   const { event, column, columns, topPct, heightPct } = position
   const color = event.category?.color ?? '#64748b'
@@ -59,7 +60,7 @@ export function EventBlock({ position, onClick, pendingDelete }: Props) {
       {!compact && (
         <span className="event-block-meta">
           {timeRange}
-          {event.location ? ` · ${event.location}` : ''}
+          {event.location ? ` @ ${event.location}` : ''}
         </span>
       )}
       {pendingDelete && (
@@ -68,7 +69,7 @@ export function EventBlock({ position, onClick, pendingDelete }: Props) {
             type="button"
             className="pending-btn pending-btn--ok"
             title="确认删除该日程"
-            disabled={accept.isPending || reject.isPending}
+            disabled={changeActionBusy || accept.isPending || reject.isPending}
             onClick={() => accept.mutate(pendingDelete.id)}
           >
             ✓
@@ -77,7 +78,7 @@ export function EventBlock({ position, onClick, pendingDelete }: Props) {
             type="button"
             className="pending-btn pending-btn--no"
             title="保留该日程"
-            disabled={accept.isPending || reject.isPending}
+            disabled={changeActionBusy || accept.isPending || reject.isPending}
             onClick={() => reject.mutate(pendingDelete.id)}
           >
             ✕

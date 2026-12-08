@@ -1,42 +1,33 @@
 /**
  * 侧边栏 Todo 面板：
- * - 顶部输入框回车快速添加；
- * - 状态过滤（待办/已完成/全部），列表按 DDL 升序（后端已排序）；
+ * - 头部「+ 新建待办」打开弹窗（第八轮用户反馈：与「新建日程」同构，
+ *   替代原头部下方的内联表单，表单本体见 TodoDialog）；
+ * - 状态过滤（待办/已完成），列表按 DDL 升序（后端已排序）；
  * - 勾选切换完成状态、悬停删除；
  * - 每项可拖拽（draggable）到日历时间轴 -> 转化为带时间的日程
  *   （拖拽数据经 dataTransfer 携带，落点见 TimeGridView.handleDrop）。
  * 2026-12-05 用户反馈：去掉优先级与分类展示。
  */
 import { useMemo, useState } from 'react'
-import type { DragEvent as ReactDragEvent, FormEvent } from 'react'
+import type { DragEvent as ReactDragEvent } from 'react'
 import { format } from 'date-fns'
 import { apiToLocal } from '../../api/datetime'
 import type { Todo } from '../../api/types'
-import { useCreateTodo, useDeleteTodo, useTodos, useUpdateTodo } from './hooks'
+import { useUiStore } from '../../store/uiStore'
+import { useDeleteTodo, useTodos, useUpdateTodo } from './hooks'
 
-type Filter = 'pending' | 'done' | 'all'
+type Filter = 'pending' | 'done'
 
-const FILTER_LABELS: Record<Filter, string> = { pending: '待办', done: '已完成', all: '全部' }
+const FILTER_LABELS: Record<Filter, string> = { pending: '待办', done: '已完成' }
 
 export function TodoPanel() {
   const [filter, setFilter] = useState<Filter>('pending')
-  const [draft, setDraft] = useState('')
+  const openTodoDialog = useUiStore((s) => s.openTodoDialog)
   const { data: todos = [], isError } = useTodos()
-  const createTodo = useCreateTodo()
   const updateTodo = useUpdateTodo()
   const deleteTodo = useDeleteTodo()
 
-  const filtered = useMemo(
-    () => (filter === 'all' ? todos : todos.filter((t) => t.status === filter)),
-    [todos, filter],
-  )
-
-  function handleAdd(e: FormEvent) {
-    e.preventDefault()
-    const title = draft.trim()
-    if (!title) return
-    createTodo.mutate({ title }, { onSuccess: () => setDraft('') })
-  }
+  const filtered = useMemo(() => todos.filter((t) => t.status === filter), [todos, filter])
 
   function handleDragStart(todo: Todo, e: ReactDragEvent) {
     // 把转化日程所需字段整体带上，日历侧 drop 时无需再查
@@ -49,9 +40,12 @@ export function TodoPanel() {
 
   return (
     <section className="todo-panel">
+      {/* 头部行与左侧工具栏同构且同贴卡片边缘：主按钮 + 分段筛选 + 发丝分隔线（无标题，用户要求） */}
       <header className="todo-head">
-        <h2>待办事项</h2>
-        <div className="todo-filters">
+        <button type="button" className="btn" onClick={openTodoDialog}>
+          + 新建待办
+        </button>
+        <div className="view-switch todo-filters">
           {(Object.keys(FILTER_LABELS) as Filter[]).map((f) => (
             <button key={f} type="button" className={filter === f ? 'active' : ''} onClick={() => setFilter(f)}>
               {FILTER_LABELS[f]}
@@ -59,16 +53,6 @@ export function TodoPanel() {
           ))}
         </div>
       </header>
-
-      <form className="todo-add" onSubmit={handleAdd}>
-        <input
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          placeholder="添加待办，回车确认（可拖到日历排期）"
-          maxLength={200}
-          aria-label="新待办标题"
-        />
-      </form>
 
       {isError && <p className="error-text">无法加载待办（后端未启动？）</p>}
 
@@ -98,7 +82,7 @@ export function TodoPanel() {
                 <span className="todo-meta">
                   {todo.due_at && (
                     <time className={overdue ? 'overdue' : ''}>
-                      DDL {format(apiToLocal(todo.due_at), 'M/d HH:mm')}
+                      {format(apiToLocal(todo.due_at), 'M/d HH:mm')}
                       {overdue ? '（已过期）' : ''}
                     </time>
                   )}
@@ -117,7 +101,7 @@ export function TodoPanel() {
           )
         })}
         {filtered.length === 0 && !isError && (
-          <li className="todo-empty">{filter === 'done' ? '还没有已完成的待办' : '暂无待办，享受空闲 🎉'}</li>
+          <li className="todo-empty">{filter === 'done' ? '还没有已完成的待办' : '暂无待办'}</li>
         )}
       </ul>
     </section>

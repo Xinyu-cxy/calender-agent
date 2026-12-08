@@ -59,6 +59,11 @@ Docker 全栈：根目录 `docker compose up -d --build`，访问 http://localho
 - 算法类纯函数独立成文件并配 vitest 单测（参照 `calendar/layout.ts`）
 - 弹窗表单用「useState 初值 + key 重挂载」初始化，不用 effect 回填（React Compiler/oxlint 会告警）
 - tsconfig 开了 verbatimModuleSyntax / erasableSyntaxOnly / noUnusedLocals：类型导入必须 `import type`，禁用 enum/参数属性，未使用变量会编译失败
+- UI 风格（2026-12-08 用户定版，对齐 Apple「Adopting Liquid Glass」）：玻璃材质**只用于控制层**（--glass-chrome），内容层用近实底（--glass-content）；玻璃面 = 半透明+blur/saturate+顶缘镜面高光(--specular)+柔影；控件胶囊形（border-radius:999px）、同心圆角、:active 缩放 0.96；禁止玻璃叠玻璃（卡片内子区块用发丝线分隔）；**禁止任何渐变**（用户明令：背景纯色、按钮/标记/气泡全纯色）；不用装饰性 emoji 图标；卡片表面统一用 .glass-card 基类
+- 布局：左「一体式日历卡片」（工具栏是卡片头部）+ 右列**两张同高独立玻璃卡**（待办卡固定 1/3 仅列表内滚 + 对话卡 2/3）；右列左缘拖宽 300-720px；收展用 Apple 式**圆形玻璃气泡**（展开时悬浮右列左缘、收起时固定屏幕右缘），均存 localStorage；待办卡无标题、「+ 新建待办」主按钮与筛选条（仅待办/已完成，复用 .view-switch）同行、头部发丝横线；第八轮：待办面板无外层 padding（原 12px 14px 移入 .todo-list），头部贴卡片边缘，「新建待办」与「新建日程」同一水平线对齐；新建待办走 TodoDialog 弹窗（uiStore.todoDialog，与 EventDialog 同构同 .dialog 样式族），内联表单已删；截止时间空值提示固定「yyyy/mm/dd --:--」（.dt-hint 覆盖层，datetime-local 不支持 placeholder）；月视图 = 多月页堆叠 + scroll-snap 无缝滚动（外部导航经 store 订阅，滚动回写经 IntersectionObserver，scrollSyncRef 防环），箭头做标准月跳动；变更卡片在 chat 输入框上方；chat 空状态问候语固定文案居中
+- 控件规格（第四/五轮定版）：输入条 = Gemini 式圆角容器（[+] 附件在文本**左** / 自动增高 textarea / 圆形发送=粗描边 SVG 箭头，两钮同高 32px）；**全站按钮统一高度 var(--ctrl-h)=32px**；「自动」= 无边框文字+iOS 滑动开关（checkbox appearance:none）；拖拽把手无视觉指示条（仅 hover 底色）；「最近更改」= 最近一次对话变更的聚合计数（新建 N 日程…）+ 灰色圆形撤销钮（与发送同形同尺寸，禁绿色）；待办卡头部：新建按钮+筛选条左对齐间距 6px+发丝横线，无标题、无「全部」筛选；空态文案与 chat 问候语同字体居中；工具栏日期标题不加重；chat 头部 = 「助手」文字标题 + 自动开关居左（新对话留右）；日程地点分隔符用 @；待办卡头部 padding 与左工具栏一致（10px 16px）视觉对齐
+- 控件规格（第七轮定版）：全站按钮字号统一——「新对话」与「今天」同规格（.btn 默认尺寸），.btn--mini 字号 0.84rem（仅变更卡接受/拒绝、待办表单添加/取消等次级按钮沿用）；「自动」文字与「助手」标题同字号（0.92rem/600），滑动开关在文字**右**侧，间距 12px
+- Agent 生成内容规范（第六/七轮）：日程/待办标题必须简洁纯文本（提示词规则 16：禁冒号/括号/书名号/「活动：」类前缀，星号/间隔号等装饰符号尽可能少）；学习块系统编号后缀为「 i/n」（用户对比「第i共n块」后定版保留斜杠），_BLOCK_SUFFIX_RE 同步
 
 ## Agent 层测试约定（阶段 3 起生效）
 
@@ -78,7 +83,8 @@ Docker 全栈：根目录 `docker compose up -d --build`，访问 http://localho
 - [x] 阶段 6：多模态截图导入——analyze_image（qwen-vl）+ propose_series_events（后端确定性展开课表）+ 图片上传，真实验收通过（2026-12-06）
 - [x] 阶段 7：DDL 智能学习规划——PDF 解析、UserPreference 偏好模型（走 PendingChange）、确定性排期算法，真实验收通过（2026-12-07）
 - [x] 阶段 8：动态重排（propose_reschedule，只动 plan_task 标记的学习块）+ 统计复盘（get_statistics），真实验收通过（2026-12-08）——**主线 0-8 全部完成**
-- [ ] 后续：按需迭代（前端体验/推送/企微/多用户，见 development-plan.md「🏁」节）
+- [x] 阶段 9：企业微信渠道——channels/ 适配层；智能机器人 WebSocket 长连接真实验收通过（2026-12-08，无需公网域名）；自建应用加密回调渠道代码就绪，受 ICP 备案域名限制搁置为备选
+- [ ] 后续：按需迭代（前端体验/推送/企微深化/多用户，见 development-plan.md「🏁」节）
 
 ## 规划与偏好约定（阶段 7 起生效）
 
@@ -92,6 +98,7 @@ Docker 全栈：根目录 `docker compose up -d --build`，访问 http://localho
 
 - 图片一律先 `POST /api/uploads`（MIME 白名单 + uuid 重命名），聊天只传 image_ids；视觉模型调用只在 `llm.call_vision`，提取提示词与解析在 `agent/vision.py`，输出必须过 Pydantic 校验
 - 课表等重复日程批量导入走 `entity_type='series'` 的**单条** PendingChange：日期展开由 `services/series.expand_patterns` 确定性计算（单双周以 term_start 当周为第 1 周），预览 preview_events 由后端实时展开，**前端不得重算日期**
+- 单日停课/放假（运动会、节假日调休）必须在**提议当轮**经 `exclude_dates` 排除（模型从校历/图片语义识别日期、展开算法确定性跳过；随 payload 持久化，试算/预览/接受三处口径一致）——严禁照常导入再让用户手动删；已写入的课表用 propose_event_changes 的 delete 删当天（提示词规则 8，2026-12-08 真实使用反馈）
 - 演示图片：`scripts/make_sample_images.py`（输出 data/samples/，git 忽略）
 
 ## 变更（PendingChange）约定（阶段 4 起生效）
@@ -101,9 +108,20 @@ Docker 全栈：根目录 `docker compose up -d --build`，访问 http://localho
 - accept_all 是同一事务：一条失败整批回滚；新加变更类型时保持这个边界
 - 前端确认入口有两处（日历预览块 ✓/✗、侧边栏变更卡片），共用 features/changes/hooks.ts 的 mutations，成功后同时失效 changes/events/todos 三类缓存
 - 自动模式（ChatRequest.auto_mode，前端 Copilot「自动」开关，默认关）：propose 后由系统立即接受，但**必须仍走 PendingChange 通道**（保审计与撤销）；未来新增任何写入能力都不得提供绕过 PendingChange 的直写选项
+- Agent 分类权限（用户 2026-12-08 授权）：query_categories 只读 + propose_category_changes 写（create/update 走 PendingChange，重名/色值校验与手动 API 同源）；Agent 给日程挂分类只能用已存在分类的真实 id
 - LLM 工具参数防御（真实事故教训）：id 类参数在 propose 层归一化（0/""→null，`_clean_fk_id`）+ 外键存在性检查；accept 层重验存在性与合并时间（防提议后漂移）；提取异常信息不可盲信 `exc.detail`（SQLAlchemy 的 `.detail` 是 list），用 `loop._exc_detail`；新增工具字段时保持这套防御
 
-企微集成已决议暂缓（2026-12-05），列入未来扩展。
+## 企业微信渠道约定（阶段 9 起生效）
+
+- `app/channels/` 是与 `api/` 同级的**入口适配层**：可调 `agent/` 与 `services/`，agent/services 绝不可反向 import channels（Agent 核心渠道无关，加渠道只加适配层）
+- 回调必须秒回：路由验签解密后立即回 200 空串，处理放 BackgroundTasks（企微 5 秒无响应会重推同一消息，按 MsgId 进程内 LRU 去重）
+- **PendingChange 铁律在渠道里不降级**：企微渠道默认**自动模式**（`wecom_auto_mode=true`，用户 2026-12-08 指定：变更生成后自动生效，仍走 PendingChange、网页端「最近已应用」可撤销）；「确认/拒绝」指令保留兜底（自动模式下通常无 pending）；帮助文案随模式自适应；未来加卡片/语音等能力同样不得绕过 PendingChange
+- 指令 = 整条消息精确匹配（确认/拒绝/新对话/帮助等集合见 channels/wecom.py），避免「确认一下明天的日程」被误吞；非精确匹配一律进 Agent
+- 会话连续性靠 `Conversation.channel_key`（"wecom:<FromUserName>"，唯一索引）；「新对话」指令解绑（置 NULL），旧会话保留历史
+- 对外发消息只有 `wecom.send_text` 一个出口（access_token 进程内缓存、长回复 ≤600 字分段封顶 4 段）；渠道测试 monkeypatch `wecom.send_text` + `wecom.session_factory`，绝不外发、绝不调真实 LLM；conftest 强制 `wecom_bot.is_configured=False`（开发机 .env 有真凭证，TestClient 的 lifespan 会真订阅长连接并踢掉用户的生产连接——真实事故隐患 2026-12-08）
+- 配置全走 env（WECOM_*，见 .env.example）；corp_id/token/aes_key 任一缺失 = 渠道未启用，`/api/wecom/callback` 返回 404；成员白名单 WECOM_ALLOW_USERS（留空 = 全员）
+- v1 边界：仅文字消息；真实部署需公网回调 URL（本地开发用 ngrok/cpolar 等内网穿透指到 8000 端口）
+- **智能机器人长连接渠道（v2，2026-12-08）**：自建应用回调 URL 受「域名 ICP 备案主体须与企业一致」限制（无备案域名即死路）；智能机器人 API 模式长连接（`channels/wecom_bot.py`，wss 出站、BotID+Secret、无需公网/加解密）为无域名场景的正解。业务编排一律走渠道无关的 `wecom.dispatch_text`（两渠道共用）；回复用流式帧（先「思考中…」后 finish=true 收尾，req_id 透传回调）；每机器人仅一条长连接——**同时只跑一个后端实例**；配置 WECOM_BOT_ID/WECOM_BOT_SECRET，随 lifespan 起停；bot 渠道多模态：单聊发图片/图文混排/PDF 文件 → 媒体 aeskey 解密 + 魔数嗅探 + uploads 同一白名单 → image_ids 进 Agent（语音/视频不支持）；「新对话」指令重开会话
 
 ## 数据层既定约定（阶段 1 起生效）
 

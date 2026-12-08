@@ -19,6 +19,8 @@ export const TOOL_LABELS: Record<string, string> = {
   query_todos: '查询待办',
   analyze_image: '识别图片',
   analyze_document: '解析文档',
+  query_categories: '查询分类',
+  propose_category_changes: '提议分类变更',
   scan_free_slots: '扫描空闲时间',
   get_preferences: '读取学习偏好',
   check_time_conflicts: '检查时间冲突',
@@ -42,8 +44,13 @@ export function summarizeToolResult(toolName: string | null, content: string): s
       has_conflict?: boolean
       conflicts?: unknown[]
       suggestions?: unknown[]
+      user_resolution?: { decision?: string }
     }
     if (typeof data.error === 'string') return `失败：${data.error}`
+    if (data.user_resolution?.decision === 'accepted') return '用户已接受变更'
+    if (data.user_resolution?.decision === 'rejected') return '用户已拒绝变更'
+    if (data.user_resolution?.decision === 'undone') return '用户已撤销变更'
+    if (data.user_resolution?.decision === 'mixed') return '用户已处理变更'
     if (toolName === 'query_events') return `查到 ${data.count ?? 0} 条日程`
     if (toolName === 'query_todos') return `查到 ${data.count ?? 0} 条待办`
     if (toolName === 'check_time_conflicts') {

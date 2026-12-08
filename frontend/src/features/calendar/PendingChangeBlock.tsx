@@ -10,7 +10,7 @@
  */
 import type { CSSProperties } from 'react'
 import type { PendingChangeDTO } from '../../api/types'
-import { useAcceptChange, useRejectChange } from '../changes/hooks'
+import { useAcceptChange, useIsChangeActionPending, useRejectChange } from '../changes/hooks'
 import { diffLines } from '../changes/format'
 
 interface Props {
@@ -25,6 +25,7 @@ interface Props {
 export function PendingChangeBlock({ change, label, start, end, dayStart }: Props) {
   const accept = useAcceptChange()
   const reject = useRejectChange()
+  const changeActionBusy = useIsChangeActionPending()
 
   // 换算成"距当日 0 点的分钟数"并裁剪到当天（与 layout.ts 同一套定位口径）
   const dayStartMs = dayStart.getTime()
@@ -39,7 +40,7 @@ export function PendingChangeBlock({ change, label, start, end, dayStart }: Prop
 
   const lines = change.entity_type === 'event' ? diffLines(change) : []
   const firstLine = lines[0]
-  const busy = accept.isPending || reject.isPending
+  const busy = changeActionBusy || accept.isPending || reject.isPending
   const isSeries = change.entity_type === 'series'
 
   return (

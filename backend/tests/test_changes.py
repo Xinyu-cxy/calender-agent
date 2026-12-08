@@ -9,6 +9,7 @@
 import json
 from datetime import datetime
 
+import pytest
 from fastapi.testclient import TestClient
 
 import app.agent.loop as loop_module
@@ -222,8 +223,14 @@ def test_todo_propose_accept_undo(client: TestClient, db_session):
 # ---- SSE 集成：Agent 对话中产生提议 ----
 
 
-def test_sse_emits_changes_proposed(client: TestClient, db_session, monkeypatch):
-    """假 LLM 第一轮调 propose_event_changes（arguments 分片到达），第二轮收尾文本。"""
+@pytest.mark.parametrize(
+    ("decision", "expected_status", "expected_event_count"),
+    [("accept", "accepted", 1), ("reject", "rejected", 0)],
+)
+def test_sse_waits_for_change_decision_before_final_reply(
+    client: TestClient, db_session, monkeypatch, decision, expected_status, expected_event_count
+):
+    """确认模式在接受/拒绝前不请求最终回复，处理决定后恢复本轮对话。"""
     args_json = json.dumps({"changes": [CREATE_MEETING]}, ensure_ascii=False)
     round1 = [
         _chunk(tool_calls=[_frag(0, frag_id="call_p1",
@@ -235,14 +242,45 @@ def test_sse_emits_changes_proposed(client: TestClient, db_session, monkeypatch)
     fake = FakeClient([round1, round2])
     monkeypatch.setattr(loop_module.llm, "get_llm_client", lambda: fake)
 
-    with client.stream("POST", "/api/chat", json={"message": "明天下午4点加个会"}) as resp:
-        assert resp.status_code == 200
-        body = "".join(resp.iter_text())
+    stream = loop_module.agent_stream(None, "明天下午4点加个会")
+    chunks = []
+    for chunk in stream:
+        chunks.append(chunk)
+        if "event: changes_proposed" in chunk:
+            break
+    proposal = next(chunk for chunk in chunks if "event: changes_proposed" in chunk)
+    change_id = json.loads(proposal.split("data: ", 1)[1])["change_ids"][0]
 
-    assert "event: changes_proposed" in body
-    assert '"count": 1' in body or '"count":1' in body
+    assert fake.chat.completions.calls == 1
+    assert not any("event: message_delta" in chunk for chunk in chunks)
     assert db_session.query(PendingChange).count() == 1
-    assert db_session.query(Event).count() == 0  # 提议后仍是预览态，日历未被写入
+    assert db_session.query(Event).count() == 0
+
+    response = client.post(f"/api/changes/{change_id}/{decision}")
+    assert response.status_code == 200
+    chunks.extend(stream)
+    body = "".join(chunks)
+    stream.close()
+
+    assert "event: changes_resolved" in body
+    assert "event: done" in body
+    assert fake.chat.completions.calls == 2
+    assert db_session.query(Event).count() == expected_event_count
+    second = fake.chat.completions.received[1]
+    tool_msg = next(message for message in second["messages"] if message["role"] == "tool")
+    assert json.loads(tool_msg["content"])["user_resolution"]["decision"] == expected_status
+
+    conversation_id = client.get("/api/conversations").json()[0]["id"]
+    user_message = next(
+        message
+        for message in client.get(f"/api/conversations/{conversation_id}/messages").json()
+        if message["role"] == "user"
+    )
+    change = client.get("/api/changes").json()[0]
+    assert change["source_message_id"] == user_message["id"]
+
+    new_conversation = "".join(loop_module.agent_stream(None, "开启新对话"))
+    assert "event: done" in new_conversation
 
 
 # ---- 自动模式：无需手动确认，系统立即接受（保留撤销通道）----
@@ -291,6 +329,42 @@ def test_system_prompt_reflects_mode():
 
     assert "自动模式" in build_system_prompt(auto_mode=True)
     assert "确认模式" in build_system_prompt(auto_mode=False)
+
+
+# ---- Agent 分类权限（用户授权）：提议 -> 确认 -> 撤销 ----
+
+
+def test_category_propose_accept_undo(client: TestClient, db_session):
+    out = json.loads(execute_tool(
+        db_session, "propose_category_changes",
+        json.dumps({"changes": [{"operation": "create", "name": "会议", "color": "#8b5cf6"}]},
+                   ensure_ascii=False),
+    ))
+    assert out["proposed"] == 1
+    cid = out["change_ids"][0]
+    assert client.post(f"/api/changes/{cid}/accept").status_code == 200
+    cats = client.get("/api/categories").json()
+    assert any(c["name"] == "会议" and c["color"] == "#8b5cf6" for c in cats)
+    new_id = next(c["id"] for c in cats if c["name"] == "会议")
+    assert client.post(f"/api/changes/{cid}/undo").status_code == 200
+    assert all(c["id"] != new_id for c in client.get("/api/categories").json())
+
+
+def test_category_duplicate_rejected_at_propose(client: TestClient, db_session):
+    client.post("/api/categories", json={"name": "课程", "color": "#6366f1"})
+    out = json.loads(execute_tool(
+        db_session, "propose_category_changes",
+        json.dumps({"changes": [{"operation": "create", "name": "课程"}]}, ensure_ascii=False),
+    ))
+    assert out["proposed"] == 0
+    assert "已存在" in out["errors"][0]["error"]
+
+
+def test_query_categories_tool(client: TestClient, db_session):
+    client.post("/api/categories", json={"name": "学习", "color": "#10b981"})
+    out = json.loads(execute_tool(db_session, "query_categories", "{}"))
+    assert out["count"] == 1
+    assert out["categories"][0]["name"] == "学习"
 
 
 # ---- 回归：真实事故「LLM 输出 category_id=0 导致 accept 炸外键」（2026-12-05）----
@@ -361,3 +435,15 @@ def test_auto_apply_error_message_never_empty(db_session, monkeypatch):
     assert "WeirdError" in err
     assert "FOREIGN KEY" in err
     assert err != "自动应用失败：[]"
+
+
+def test_series_auto_apply_summary_uses_instance_count():
+    summary = loop_module._summarize(
+        "propose_series_events",
+        json.dumps({
+            "instance_count": 169,
+            "category_name": "课程",
+            "auto_applied": True,
+        }, ensure_ascii=False),
+    )
+    assert summary == "课表已自动导入 169 节课，分类：课程（可撤销）"

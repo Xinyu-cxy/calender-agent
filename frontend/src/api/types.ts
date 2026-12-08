@@ -98,7 +98,7 @@ export interface UploadDTO {
 }
 
 /** 待确认变更（Human-in-the-loop，阶段 4；series 批量课表为阶段 6；preference 偏好为阶段 7） */
-export type ChangeEntityType = 'event' | 'todo' | 'series' | 'preference'
+export type ChangeEntityType = 'event' | 'todo' | 'series' | 'preference' | 'category'
 export type ChangeOperation = 'create' | 'update' | 'delete'
 export type ChangeStatus = 'pending' | 'accepted' | 'rejected' | 'undone'
 
@@ -122,6 +122,9 @@ export interface ChangePayload {
   term_start?: string
   term_end?: string
   instance_count?: number
+  // category（分类）专有
+  name?: string
+  color?: string
   // preference（学习偏好）专有
   sleep_start?: string
   sleep_end?: string
@@ -146,6 +149,7 @@ export interface SeriesPreviewEvent {
   start_at: string
   end_at: string
   location: string
+  category_id: number | null
 }
 
 export interface PendingChangeDTO {
@@ -161,6 +165,7 @@ export interface PendingChangeDTO {
   preview_events: SeriesPreviewEvent[] | null
   status: ChangeStatus
   conversation_id: number | null
+  source_message_id: number | null
   created_at: string
   resolved_at: string | null
 }

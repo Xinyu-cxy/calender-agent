@@ -1,31 +1,53 @@
 /* ============================================================
-   设计系统：CSS 变量（阶段 2 基线；暗色主题留待后续）
+   Liquid Glass 设计系统 v2
+   对齐 Apple「Adopting Liquid Glass」规范的 Web 实现：
+   1. 玻璃只用于"控制层"（工具栏条、侧栏、浮层控件），内容层
+      （日历网格、消息文本、日程块）保持高可读性的近实底；
+   2. 玻璃表面 = 半透明 + backdrop blur/saturate + 顶部 1px 镜面高光
+      (inset white) + 下方柔影，营造"悬浮透镜"感；
+   3. 同心圆角：内层圆角 ≈ 外层圆角 - 间距；控件用胶囊形；
+   4. 避免玻璃叠玻璃（Todo 面板驻留在 chat 玻璃面内，不再自带卡片）；
+   5. 交互态：按压缩放、hover 提亮，过渡 0.15s。
    ============================================================ */
 :root {
-  --bg: #f1f5f9;
-  --surface: #ffffff;
-  --surface-dim: #f8fafc;
-  --border: #e2e8f0;
-  --border-strong: #cbd5e1;
+  /* 文本（对比度优先：玻璃上的文字必须清晰） */
   --text: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #94a3b8;
-  --primary: #4f46e5;
-  --primary-hover: #4338ca;
-  --primary-soft: #eef2ff;
-  --danger: #dc2626;
-  --danger-soft: #fef2f2;
-  --radius: 10px;
-  --radius-sm: 6px;
-  --shadow: 0 1px 3px rgb(15 23 42 / 0.08);
-  --shadow-lg: 0 12px 32px rgb(15 23 42 / 0.18);
+  --text-secondary: #334155;
+  --text-muted: #64748b;
+
+  /* 主题 */
+  --primary: #5b5bd6;
+  --primary-strong: #4a4ac4;
+  --primary-soft: rgba(91, 91, 214, 0.12);
+  --danger: #d70040;
+  --danger-soft: rgba(215, 0, 64, 0.07);
+  --ok: #0a9f6e;
+
+  /* 玻璃材质 */
+  --glass-chrome: rgba(255, 255, 255, 0.62);   /* 控制层玻璃 */
+  --glass-content: rgba(255, 255, 255, 0.82);  /* 内容底衬（近实底） */
+  --glass-border: rgba(255, 255, 255, 0.7);
+  --specular: inset 0 1px 0 rgba(255, 255, 255, 0.6);  /* 顶部镜面高光 */
+  --hairline: rgba(15, 23, 42, 0.08);
+  --blur: blur(28px) saturate(1.8);
+  --shadow-float: 0 10px 34px rgba(23, 32, 66, 0.13), 0 2px 8px rgba(23, 32, 66, 0.06);
+  --shadow-lg: 0 30px 70px rgba(23, 32, 66, 0.28);
+
+  --radius-xl: 24px;
+  --radius-lg: 18px;
+  --radius: 12px;
+  --radius-sm: 9px;
+
+  /* 全站控件统一高度（用户要求：所有按钮一样高） */
+  --ctrl-h: 32px;
+
   --hour-height: 56px;
   --gutter-width: 58px;
 
-  font-family: system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  font-family: system-ui, -apple-system, 'SF Pro Text', 'Segoe UI', 'PingFang SC',
+    'Microsoft YaHei', sans-serif;
   line-height: 1.6;
   color: var(--text);
-  background-color: var(--bg);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
@@ -37,8 +59,16 @@
   padding: 0;
 }
 
+html,
+body,
+#root {
+  height: 100%;
+}
+
 body {
-  min-height: 100vh;
+  /* 环境层：纯色底（用户要求：不要任何渐变） */
+  background: #eceef3;
+  overflow: hidden;
 }
 
 button {
@@ -46,61 +76,159 @@ button {
 }
 
 ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 8px;
+  height: 8px;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--border-strong);
-  border-radius: 5px;
-  border: 2px solid var(--surface);
+  background: rgba(100, 116, 139, 0.3);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.5);
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 /* ============================================================
-   应用布局
+   应用布局：左「一体式日历卡片」 + 右「全高玻璃面板」
    ============================================================ */
 .app {
   height: 100vh;
   display: flex;
-  flex-direction: column;
+  overflow: hidden;
 }
 
-.app-body {
+.app--dragging {
+  user-select: none;
+  cursor: col-resize;
+}
+
+/* 玻璃卡片基类：左日历卡与右列两张卡共用（Apple：同层级控件同材质） */
+.glass-card {
+  background: var(--glass-chrome);
+  backdrop-filter: var(--blur);
+  -webkit-backdrop-filter: var(--blur);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--specular), var(--shadow-float);
+}
+
+/* 日历与控制板一体：单一玻璃卡片，工具栏是其头部 */
+.calendar-pane {
   flex: 1;
+  min-width: 0;
+  margin: 12px 6px 12px 12px;
   display: flex;
-  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .calendar-area {
   flex: 1;
-  min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--surface);
+  /* 内容底衬：近实底保证网格与文字可读（玻璃只在外层卡片） */
+  background: var(--glass-content);
 }
 
-.sidebar {
-  width: 330px;
+/* 面板宽度拖拽把手 */
+.chat-resizer {
+  width: 10px;
   flex-shrink: 0;
-  border-left: 1px solid var(--border);
-  background: var(--surface-dim);
-  overflow: hidden; /* 内部两个面板各自滚动 */
-  padding: 12px;
+  cursor: col-resize;
+  position: relative;
+  z-index: 25;
+}
+
+/* 拖拽区保持无视觉元素（用户反馈中间的灰色指示条像"奇怪的滚动条"）；
+   仅 hover 时变换光标提示可拖 */
+.chat-resizer:hover {
+  background: rgba(148, 163, 184, 0.12);
+}
+
+/* 右列：两张与左卡片同高的独立玻璃卡（待办 1/3 + 对话 2/3） */
+.right-col {
+  flex-shrink: 0;
+  min-width: 0;
+  margin: 12px 12px 12px 6px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
+  position: relative;
+}
+
+.todo-card {
+  height: 33.333%;
+  min-height: 150px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.chat-card {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* Apple 式侧板收起气泡：圆形玻璃按钮，悬浮在卡片左缘（收起后固定屏幕右缘） */
+.side-bubble {
+  position: absolute;
+  left: -14px;
+  top: 26px;
+  z-index: 26;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid var(--glass-border);
+  background: rgba(255, 255, 255, 0.78);
+  backdrop-filter: blur(14px) saturate(1.6);
+  -webkit-backdrop-filter: blur(14px) saturate(1.6);
+  box-shadow: var(--specular), 0 4px 12px rgba(23, 32, 66, 0.18);
+  color: var(--text-secondary);
+  font-size: 0.95rem;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  transition: background 0.15s, transform 0.08s;
+}
+
+.side-bubble:hover {
+  background: rgba(255, 255, 255, 0.95);
+}
+
+.side-bubble:active {
+  transform: scale(0.92);
+}
+
+.side-bubble--fixed {
+  position: fixed;
+  left: auto;
+  right: 14px;
+  top: 26px;
 }
 
 /* ============================================================
-   工具栏
+   工具栏（一体卡片的头部条，Apple 导航栏式：与内容同面、发丝分隔）
    ============================================================ */
 .toolbar {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   padding: 10px 16px;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface);
+  border-bottom: 1px solid var(--hairline);
+  background: rgba(255, 255, 255, 0.4);
   flex-wrap: wrap;
 }
 
@@ -110,51 +238,77 @@ button {
   gap: 6px;
 }
 
+/* 日期标题：不加重，与「今天」按钮同字号同字重（用户要求） */
 .toolbar-title {
-  font-size: 1.05rem;
-  font-weight: 600;
+  font-size: 0.84rem;
+  font-weight: 400;
+  color: var(--text);
   white-space: nowrap;
-  margin-left: 6px;
+  margin-left: 8px;
 }
 
 .toolbar-right {
   margin-left: auto;
 }
 
+/* ---- 按钮族：胶囊形 + 镜面高光 + 按压回弹 ---- */
 .btn {
-  border-radius: var(--radius-sm);
-  padding: 6px 14px;
-  font-size: 0.85rem;
+  border-radius: 999px;
+  height: var(--ctrl-h);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 15px;
+  font-size: 0.84rem;
   cursor: pointer;
-  border: 1px solid var(--border-strong);
-  background: var(--surface);
+  border: 1px solid var(--hairline);
+  background: rgba(255, 255, 255, 0.5);
+  box-shadow: var(--specular);
   color: var(--text);
+  transition: background 0.15s, transform 0.08s, box-shadow 0.15s;
 }
 
 .btn:hover {
-  background: var(--surface-dim);
+  background: rgba(255, 255, 255, 0.8);
+}
+
+.btn:active {
+  transform: scale(0.96);
+}
+
+.btn--pill {
+  font-weight: 500;
 }
 
 .btn--icon {
-  padding: 6px 10px;
+  padding: 0 10px;
   font-size: 1rem;
   line-height: 1;
 }
 
+/* mini 仅收窄内边距：字号与全站按钮一致（用户要求字体统一） */
+.btn--mini {
+  padding: 0 12px;
+  font-size: 0.84rem;
+}
+
+/* 主按钮：纯色（用户要求全站无渐变） */
 .btn--primary {
   background: var(--primary);
-  border-color: var(--primary);
+  border-color: transparent;
   color: #fff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 4px 14px rgba(91, 91, 214, 0.35);
 }
 
 .btn--primary:hover {
-  background: var(--primary-hover);
+  background: var(--primary-strong);
 }
 
 .btn--danger {
   color: var(--danger);
   border-color: transparent;
   background: none;
+  box-shadow: none;
 }
 
 .btn--danger:hover {
@@ -162,29 +316,60 @@ button {
 }
 
 .btn:disabled {
-  opacity: 0.6;
+  opacity: 0.5;
   cursor: not-allowed;
+  transform: none;
 }
 
+/* 视图切换：玻璃槽 + 胶囊滑块（同心圆角） */
 .view-switch {
   display: flex;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  overflow: hidden;
+  gap: 2px;
+  padding: 3px;
+  height: var(--ctrl-h);
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.12);
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.05);
 }
 
 .view-switch button {
   border: none;
-  background: var(--surface);
-  padding: 5px 14px;
+  background: transparent;
+  height: 100%;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 15px;
+  border-radius: 999px;
   cursor: pointer;
   color: var(--text-secondary);
-  font-size: 0.85rem;
+  font-size: 0.82rem;
+  transition: background 0.15s, color 0.15s;
 }
 
 .view-switch button.active {
-  background: var(--primary);
-  color: #fff;
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--primary-strong);
+  font-weight: 600;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.14), var(--specular);
+}
+
+/* 日期选择器 */
+.date-input {
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.5);
+  box-shadow: var(--specular);
+  height: var(--ctrl-h);
+  padding: 0 12px;
+  font-size: 0.8rem;
+  font-family: inherit;
+  color: var(--text);
+}
+
+.date-input:focus {
+  outline: 2px solid var(--primary);
+  outline-offset: -1px;
 }
 
 .dot {
@@ -196,8 +381,13 @@ button {
   background: var(--chip-color, var(--text-muted));
 }
 
+.dot--none {
+  border: 1px dashed rgba(100, 116, 139, 0.5);
+  background: transparent;
+}
+
 /* ============================================================
-   日/周视图（时间轴网格）
+   日/周视图（时间轴网格 —— 内容层，近实底）
    ============================================================ */
 .timegrid {
   flex: 1;
@@ -219,12 +409,8 @@ button {
   z-index: 5;
   display: grid;
   grid-template-columns: var(--gutter-width) repeat(var(--day-count, 7), 1fr);
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
-}
-
-.timegrid-gutter-spacer {
-  border-right: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.88);
+  border-bottom: 1px solid var(--hairline);
 }
 
 .day-head {
@@ -234,7 +420,7 @@ button {
   padding: 6px 0;
   background: none;
   border: none;
-  border-left: 1px solid var(--border);
+  border-left: 1px solid var(--hairline);
   cursor: pointer;
   color: var(--text-secondary);
 }
@@ -258,6 +444,7 @@ button {
 .day-head--today .day-head-dom {
   background: var(--primary);
   color: #fff;
+  box-shadow: 0 3px 10px rgba(91, 91, 214, 0.35);
 }
 
 .timegrid-body {
@@ -282,21 +469,21 @@ button {
 }
 
 .day-col {
-  border-left: 1px solid var(--border);
+  border-left: 1px solid var(--hairline);
   position: relative;
   cursor: copy;
   background-image:
-    repeating-linear-gradient(to bottom, var(--border) 0 1px, transparent 1px var(--hour-height)),
+    repeating-linear-gradient(to bottom, var(--hairline) 0 1px, transparent 1px var(--hour-height)),
     repeating-linear-gradient(
       to bottom,
       transparent 0 calc(var(--hour-height) / 2),
-      #eef2f6 calc(var(--hour-height) / 2) calc(var(--hour-height) / 2 + 1px),
+      rgba(15, 23, 42, 0.04) calc(var(--hour-height) / 2) calc(var(--hour-height) / 2 + 1px),
       transparent calc(var(--hour-height) / 2 + 1px) var(--hour-height)
     );
 }
 
 .day-col--today {
-  background-color: #fafaff;
+  background-color: rgba(91, 91, 214, 0.03);
 }
 
 .now-line {
@@ -304,7 +491,7 @@ button {
   left: 0;
   right: 0;
   height: 0;
-  border-top: 2px solid #ef4444;
+  border-top: 2px solid #ff375f;
   z-index: 3;
   pointer-events: none;
 }
@@ -317,25 +504,28 @@ button {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #ef4444;
+  background: #ff375f;
 }
 
+/* 日程块：内容元素，实底色染（不做玻璃，保可读性与性能） */
 .event-block {
   position: absolute;
   z-index: 2;
   border-radius: var(--radius-sm);
-  /* 2026-12-05 用户反馈：去掉左侧色条，分类色仅通过背景色浅染表达 */
-  background: color-mix(in srgb, var(--ev-color) 12%, white);
-  padding: 2px 6px;
+  background: color-mix(in srgb, var(--ev-color) 14%, white);
+  border: 1px solid color-mix(in srgb, var(--ev-color) 30%, white);
+  padding: 2px 7px;
   overflow: hidden;
   cursor: pointer;
-  box-shadow: var(--shadow);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
   display: flex;
   flex-direction: column;
+  transition: filter 0.12s, box-shadow 0.12s;
 }
 
 .event-block:hover {
-  filter: brightness(0.97);
+  filter: brightness(0.975);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.14);
   z-index: 4;
 }
 
@@ -360,7 +550,7 @@ button {
   flex-direction: row;
   gap: 6px;
   align-items: center;
-  padding: 0 6px;
+  padding: 0 7px;
 }
 
 .event-block--compact .event-block-title {
@@ -374,33 +564,63 @@ button {
   transform: translateX(-50%);
   font-size: 0.75rem;
   color: var(--text-muted);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  padding: 2px 10px;
+  background: rgba(255, 255, 255, 0.9);
+  border: 1px solid var(--glass-border);
+  padding: 2px 12px;
   border-radius: 999px;
+  box-shadow: var(--shadow-float);
   z-index: 6;
 }
 
 /* ============================================================
-   月视图
+   月视图：多页垂直堆叠 + scroll-snap 无缝滚动
    ============================================================ */
-.monthview {
+.monthview-wrap {
   flex: 1;
   display: flex;
   flex-direction: column;
   min-height: 0;
 }
 
+.monthview {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scroll-snap-type: y mandatory;
+  overscroll-behavior: contain;
+  position: relative;
+}
+
+.month-page {
+  height: 100%;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.month-page-head {
+  padding: 8px 18px 2px;
+}
+
+.month-page-head h3 {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  letter-spacing: 0.02em;
+}
+
 .monthview-head {
   display: grid;
   grid-template-columns: repeat(7, 1fr);
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--hairline);
 }
 
 .monthview-head-cell {
-  padding: 6px;
+  padding: 4px 6px;
   text-align: center;
-  font-size: 0.75rem;
+  font-size: 0.72rem;
   color: var(--text-muted);
 }
 
@@ -413,8 +633,8 @@ button {
 }
 
 .month-cell {
-  border-left: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
+  border-left: 1px solid var(--hairline);
+  border-bottom: 1px solid var(--hairline);
   padding: 4px 6px;
   min-height: 0;
   overflow: hidden;
@@ -422,6 +642,11 @@ button {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  transition: background 0.12s;
+}
+
+.month-cell:hover {
+  background: rgba(91, 91, 214, 0.045);
 }
 
 .month-cell:nth-child(7n + 1) {
@@ -429,7 +654,7 @@ button {
 }
 
 .month-cell--other {
-  background: var(--surface-dim);
+  background: rgba(148, 163, 184, 0.055);
 }
 
 .month-cell--other .month-cell-num {
@@ -456,10 +681,11 @@ button {
   background: var(--primary);
   color: #fff;
   border-radius: 50%;
+  box-shadow: 0 2px 8px rgba(91, 91, 214, 0.4);
 }
 
 .month-cell-count {
-  font-size: 0.68rem;
+  font-size: 0.66rem;
   color: var(--text-muted);
 }
 
@@ -467,10 +693,11 @@ button {
   display: flex;
   align-items: center;
   gap: 4px;
-  font-size: 0.72rem;
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--chip-color) 10%, white);
+  font-size: 0.71rem;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--chip-color) 12%, white);
+  border: 1px solid color-mix(in srgb, var(--chip-color) 26%, white);
   color: var(--text);
   cursor: pointer;
   text-align: left;
@@ -480,97 +707,72 @@ button {
 }
 
 .month-chip:hover {
-  filter: brightness(0.96);
+  filter: brightness(0.97);
 }
 
 .month-more {
-  font-size: 0.68rem;
+  font-size: 0.66rem;
   color: var(--text-muted);
   padding-left: 6px;
 }
 
 /* ============================================================
-   侧边栏：Todo 面板 + Copilot 占位
+   Todo 卡片（右列独立玻璃卡之一）：头部贴卡片边缘，与日历卡片工具栏完全同构
    ============================================================ */
 .todo-panel {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 12px;
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  flex-shrink: 0;
-  max-height: 45%; /* 侧边栏上半区：待办；下半区留给 Copilot */
-  overflow-y: auto;
+  overflow: hidden;
 }
 
+/* 头部行与左侧工具栏完全同构：同 padding(10px 16px)、同发丝横线。
+   第八轮修复：面板不再自带 padding（原 12px 14px 叠加在头部外，
+   导致「新建待办」比「新建日程」低 12px、右 2px），现在两钮真正同一水平线；
+   主按钮 + 分段筛选左对齐，间距同 toolbar-group 的 6px */
 .todo-head {
   display: flex;
-  justify-content: space-between;
+  justify-content: flex-start;
   align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--hairline);
 }
 
-.todo-head h2 {
-  font-size: 0.95rem;
+/* 待办筛选条直接复用 .view-switch（与日/周/月切换同规格，用户要求一致） */
+/* 新建待办的内联表单样式已删（第八轮起新建走 TodoDialog 弹窗，复用 .dialog 族样式） */
+
+/* 加载失败提示：面板不再带 padding，自带缩进 */
+.todo-panel > .error-text {
+  flex-shrink: 0;
+  padding: 8px 16px 0;
 }
 
-.todo-filters {
-  display: flex;
-  gap: 2px;
-  background: var(--surface-dim);
-  border-radius: var(--radius-sm);
-  padding: 2px;
-}
-
-.todo-filters button {
-  border: none;
-  background: transparent;
-  font-size: 0.75rem;
-  padding: 3px 8px;
-  border-radius: 4px;
-  cursor: pointer;
-  color: var(--text-secondary);
-}
-
-.todo-filters button.active {
-  background: var(--surface);
-  box-shadow: var(--shadow);
-  color: var(--text);
-  font-weight: 600;
-}
-
-.todo-add input {
-  width: 100%;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  padding: 7px 10px;
-  font-size: 0.85rem;
-  font-family: inherit;
-}
-
-.todo-add input:focus {
-  outline: 2px solid var(--primary);
-  outline-offset: -1px;
-  border-color: transparent;
-}
-
+/* 列表区：超出 1/3 高度时仅列表内部滚动；原面板 padding 移到这里 */
 .todo-list {
   list-style: none;
   display: flex;
   flex-direction: column;
   gap: 4px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 14px;
 }
 
 .todo-item {
   display: flex;
   gap: 8px;
   align-items: flex-start;
-  padding: 7px 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
+  padding: 7px 9px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius);
+  background: rgba(255, 255, 255, 0.6);
+  box-shadow: var(--specular);
   cursor: grab;
+  flex-shrink: 0;
 }
 
 .todo-item:active {
@@ -596,7 +798,7 @@ button {
 }
 
 .todo-title {
-  font-size: 0.85rem;
+  font-size: 0.84rem;
   color: var(--text);
   word-break: break-all;
 }
@@ -631,24 +833,25 @@ button {
   background: var(--danger-soft);
 }
 
+/* 空状态与 chat 问候语同款字体（大、深、居中），用户要求统一 */
 .todo-empty {
-  font-size: 0.8rem;
-  color: var(--text-muted);
+  font-size: 1.15rem;
+  font-weight: 600;
+  color: var(--text);
   text-align: center;
-  padding: 12px 0;
+  margin: auto;
+  padding: 0 16px;
+  line-height: 1.7;
 }
 
 /* ============================================================
-   AI Copilot 聊天面板（阶段 3）
+   AI 对话（chat 玻璃面下半区）
    ============================================================ */
 .copilot-panel {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
   overflow: hidden;
 }
 
@@ -656,73 +859,96 @@ button {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--border);
-}
-
-.copilot-head h2 {
-  font-size: 0.95rem;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--hairline);
+  flex-shrink: 0;
 }
 
 .copilot-head-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
+/* 自动模式：无边框无底盒——纯文字 + iOS 式滑动开关（checkbox 化身轨道），
+   用户要求删掉原来的方框 */
+/* 「自动」文字与开关同行，整体靠左 */
 .auto-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 0.72rem;
-  color: var(--text-secondary);
+  gap: 6px;
+  height: var(--ctrl-h);
+  font-size: 0.84rem;
+  font-weight: 400;
+  color: var(--text);
   cursor: pointer;
   user-select: none;
-  padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--surface);
+  padding: 0 2px;
+  border: none;
+  background: none;
 }
 
 .auto-toggle input {
-  accent-color: var(--primary);
+  appearance: none;
+  -webkit-appearance: none;
+  width: 30px;
+  height: 18px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.42);
+  position: relative;
   cursor: pointer;
+  transition: background 0.15s;
+  margin: 0;
+  flex-shrink: 0;
 }
 
-.auto-toggle--on {
-  color: #b45309;
-  border-color: #f59e0b;
-  background: #fffbeb;
-  font-weight: 600;
+.auto-toggle input::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.3);
+  transition: transform 0.15s;
 }
 
-.btn--mini {
-  padding: 3px 10px;
-  font-size: 0.75rem;
+.auto-toggle input:checked {
+  background: var(--primary);
+}
+
+.auto-toggle input:checked::after {
+  transform: translateX(12px);
 }
 
 .copilot-messages {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px;
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
-.copilot-hint {
-  font-size: 0.8rem;
-  color: var(--text-muted);
+/* 空状态问候语：居中、加大、加深 */
+.copilot-greeting {
+  margin: auto;
   text-align: center;
-  margin-top: 24px;
-  line-height: 1.8;
+  font-size: 1.15rem;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.7;
+  padding: 0 22px;
+  letter-spacing: 0.01em;
 }
 
 .msg {
   font-size: 0.85rem;
-  padding: 8px 10px;
-  border-radius: 10px;
+  padding: 8px 12px;
+  border-radius: 16px;
   max-width: 92%;
   word-break: break-word;
   white-space: pre-wrap;
@@ -732,23 +958,26 @@ button {
   align-self: flex-end;
   background: var(--primary);
   color: #fff;
-  border-bottom-right-radius: 3px;
+  border-bottom-right-radius: 5px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 3px 10px rgba(91, 91, 214, 0.3);
 }
 
 .msg--assistant {
   align-self: flex-start;
-  background: var(--surface-dim);
-  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.78);
+  border: 1px solid var(--glass-border);
   color: var(--text);
-  border-bottom-left-radius: 3px;
+  border-bottom-left-radius: 5px;
+  box-shadow: var(--specular), 0 1px 4px rgba(15, 23, 42, 0.06);
 }
 
 .msg--tool {
   align-self: flex-start;
   background: var(--primary-soft);
-  color: var(--primary);
-  font-size: 0.75rem;
-  padding: 4px 10px;
+  border: 1px solid rgba(91, 91, 214, 0.2);
+  color: var(--primary-strong);
+  font-size: 0.74rem;
+  padding: 3px 11px;
   border-radius: 999px;
 }
 
@@ -762,57 +991,16 @@ button {
     opacity: 1;
   }
   50% {
-    opacity: 0.55;
+    opacity: 0.5;
   }
 }
 
 .msg--error {
   align-self: stretch;
   background: var(--danger-soft);
+  border: 1px solid rgba(215, 0, 64, 0.22);
   color: var(--danger);
   font-size: 0.8rem;
-}
-
-/* 澄清问题卡片（ask_user）：可点选选项，点击即作为下一条消息发送 */
-.msg--ask {
-  align-self: stretch;
-  background: var(--primary-soft);
-  border: 1px solid #c7d2fe;
-  border-radius: 10px;
-  padding: 10px;
-}
-
-.ask-question {
-  font-size: 0.85rem;
-  color: var(--text);
-  font-weight: 600;
-}
-
-.ask-options {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
-}
-
-.ask-option {
-  border: 1px solid var(--primary);
-  color: var(--primary);
-  background: var(--surface);
-  border-radius: 999px;
-  padding: 4px 12px;
-  font-size: 0.78rem;
-  cursor: pointer;
-}
-
-.ask-option:hover:not(:disabled) {
-  background: var(--primary);
-  color: #fff;
-}
-
-.ask-option:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
 }
 
 .msg-cursor {
@@ -826,15 +1014,6 @@ button {
   }
 }
 
-.copilot-input {
-  display: flex;
-  gap: 8px;
-  padding: 10px;
-  border-top: 1px solid var(--border);
-  align-items: flex-end;
-}
-
-/* 消息附图与待发送附件（阶段 6 多模态） */
 .msg-images {
   display: flex;
   flex-wrap: wrap;
@@ -845,15 +1024,82 @@ button {
 .msg-images img {
   max-width: 110px;
   max-height: 90px;
-  border-radius: 6px;
+  border-radius: 10px;
   object-fit: cover;
   display: block;
 }
 
+.msg-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+
+.msg-file {
+  display: inline-block;
+  background: rgba(255, 255, 255, 0.22);
+  border-radius: 6px;
+  padding: 1px 8px;
+  font-size: 0.75rem;
+}
+
+/* 澄清问题卡片 */
+.msg--ask {
+  align-self: stretch;
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(91, 91, 214, 0.3);
+  border-radius: var(--radius-lg);
+  padding: 11px;
+  box-shadow: var(--specular);
+}
+
+.ask-question {
+  font-size: 0.86rem;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.ask-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.ask-option {
+  border: 1px solid rgba(91, 91, 214, 0.45);
+  color: var(--primary-strong);
+  background: rgba(255, 255, 255, 0.6);
+  border-radius: 999px;
+  height: var(--ctrl-h);
+  display: inline-flex;
+  align-items: center;
+  padding: 0 14px;
+  font-size: 0.78rem;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s, transform 0.08s;
+}
+
+.ask-option:hover:not(:disabled) {
+  background: var(--primary);
+  color: #fff;
+}
+
+.ask-option:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.ask-option:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* 输入区与附件 */
 .attach-previews {
   display: flex;
   gap: 6px;
-  padding: 8px 10px 0;
+  padding: 8px 14px 0;
   flex-wrap: wrap;
 }
 
@@ -866,8 +1112,8 @@ button {
   width: 44px;
   height: 44px;
   object-fit: cover;
-  border-radius: 6px;
-  border: 1px solid var(--border);
+  border-radius: 10px;
+  border: 1px solid var(--glass-border);
   display: block;
 }
 
@@ -877,26 +1123,10 @@ button {
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--surface-dim);
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.6);
   font-size: 1.2rem;
-}
-
-/* 消息里的 PDF 文件 chip */
-.msg-files {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-bottom: 4px;
-}
-
-.msg-file {
-  display: inline-block;
-  background: rgb(255 255 255 / 0.2);
-  border-radius: 4px;
-  padding: 1px 8px;
-  font-size: 0.75rem;
 }
 
 .attach-thumb button {
@@ -918,175 +1148,148 @@ button {
   padding: 0;
 }
 
-.attach-btn {
-  border: 1px solid var(--border-strong);
-  background: var(--surface);
-  border-radius: var(--radius-sm);
-  width: 34px;
-  height: 34px;
-  cursor: pointer;
-  font-size: 1rem;
-  flex-shrink: 0;
+/* 输入条（参考 Gemini）：圆角容器内 [+ 附件] [文本] [圆形发送]，两按钮同高 */
+.copilot-input {
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-}
-
-.attach-btn:hover:not(:disabled) {
-  background: var(--surface-dim);
-}
-
-.attach-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
+  align-items: flex-end;
+  gap: 8px;
+  margin: 6px 14px 12px;
+  padding: 8px 8px 8px 14px;
+  border: 1px solid var(--hairline);
+  border-radius: 22px;
+  background: rgba(255, 255, 255, 0.78);
+  box-shadow: var(--specular);
+  flex-shrink: 0;
 }
 
 .copilot-input textarea {
   flex: 1;
+  min-width: 0;
   resize: none;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  padding: 7px 10px;
-  font-size: 0.85rem;
+  border: none;
+  background: transparent;
+  padding: 6px 0;
+  font-size: 0.88rem;
   font-family: inherit;
   line-height: 1.5;
+  color: var(--text);
+  max-height: 140px;
 }
 
 .copilot-input textarea:focus {
-  outline: 2px solid var(--primary);
-  outline-offset: -1px;
-  border-color: transparent;
+  outline: none;
 }
 
-/* ============================================================
-   弹窗（日程新建/编辑）
-   ============================================================ */
-.dialog-overlay {
-  position: fixed;
-  inset: 0;
-  background: rgb(15 23 42 / 0.45);
+.input-icon-btn {
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  border: none;
+  background: transparent;
+  border-radius: 50%;
+  color: var(--text-secondary);
+  font-size: 1.3rem;
+  line-height: 1;
+  cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 50;
-  padding: 16px;
+  padding: 0;
+  transition: background 0.15s;
 }
 
-.dialog {
-  background: var(--surface);
-  border-radius: 14px;
-  box-shadow: var(--shadow-lg);
-  width: min(480px, 100%);
-  max-height: 90vh;
-  overflow-y: auto;
-  padding: 20px;
+.input-icon-btn:hover:not(:disabled) {
+  background: rgba(148, 163, 184, 0.18);
 }
 
-.dialog h2 {
-  font-size: 1.05rem;
-  margin-bottom: 14px;
+.input-icon-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
-.dialog-field {
+.send-btn {
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--primary);
+  color: #fff;
+  font-size: 0.95rem;
+  line-height: 1;
+  cursor: pointer;
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-bottom: 12px;
-  min-width: 0;
-}
-
-.dialog-field label {
-  font-size: 0.78rem;
-  color: var(--text-secondary);
-  font-weight: 600;
-}
-
-.dialog-field input,
-.dialog-field select,
-.dialog-field textarea {
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  padding: 8px 10px;
-  font-size: 0.88rem;
-  font-family: inherit;
-  background: var(--surface);
-  color: var(--text);
-}
-
-.dialog-field input:focus,
-.dialog-field select:focus,
-.dialog-field textarea:focus {
-  outline: 2px solid var(--primary);
-  outline-offset: -1px;
-  border-color: transparent;
-}
-
-.dialog-field textarea {
-  resize: vertical;
-  min-height: 64px;
-}
-
-.dialog-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-}
-
-.dialog-error {
-  background: var(--danger-soft);
-  color: var(--danger);
-  border-radius: var(--radius-sm);
-  padding: 8px 10px;
-  font-size: 0.8rem;
-  margin-bottom: 12px;
-}
-
-.dialog-footer {
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
   align-items: center;
-  margin-top: 16px;
+  justify-content: center;
+  padding: 0;
+  box-shadow: 0 3px 10px rgba(91, 91, 214, 0.35);
+  transition: background 0.15s, transform 0.08s;
 }
 
-.dialog-footer .spacer {
-  flex: 1;
+.send-btn svg {
+  display: block;
+}
+
+.send-btn:hover:not(:disabled) {
+  background: var(--primary-strong);
+}
+
+.send-btn:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+.send-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 撤销按钮：与发送同形同尺寸，中性灰（用户明确不要绿色） */
+.send-btn--undo {
+  background: rgba(100, 116, 139, 0.26);
+  color: var(--text-secondary);
+  box-shadow: none;
+}
+
+.send-btn--undo:hover:not(:disabled) {
+  background: rgba(100, 116, 139, 0.4);
 }
 
 /* ============================================================
-   待确认变更（阶段 4）：侧边栏卡片 + 日历虚线预览块
+   变更确认卡片（chat 内、输入框上方）
    ============================================================ */
 .change-cards {
   flex-shrink: 0;
-  max-height: 34%;
+  max-height: 42%;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 6px;
+  padding: 0 14px;
 }
 
 .change-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  padding-top: 8px;
 }
 
 .change-head h2 {
-  font-size: 0.85rem;
-  color: #b45309;
+  font-size: 0.78rem;
+  color: var(--primary-strong);
 }
 
 .change-card {
-  background: var(--surface);
-  border: 1px dashed #f59e0b;
-  border-radius: var(--radius-sm);
-  padding: 8px 10px;
+  background: rgba(255, 255, 255, 0.68);
+  border: 1px dashed rgba(91, 91, 214, 0.5);
+  border-radius: var(--radius);
+  padding: 8px 11px;
   font-size: 0.8rem;
+  box-shadow: var(--specular);
 }
 
 .change-card--delete {
-  border-color: var(--danger);
+  border-color: rgba(215, 0, 64, 0.5);
 }
 
 .change-title {
@@ -1118,7 +1321,7 @@ button {
 }
 
 .diff-after {
-  color: var(--primary);
+  color: var(--primary-strong);
   font-weight: 600;
 }
 
@@ -1130,13 +1333,14 @@ button {
 }
 
 .btn--accept {
-  background: #16a34a;
-  border-color: #16a34a;
+  background: var(--ok);
+  border-color: transparent;
   color: #fff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 3px 10px rgba(10, 159, 110, 0.3);
 }
 
 .btn--accept:hover {
-  background: #15803d;
+  background: #089264;
 }
 
 .btn--reject {
@@ -1144,38 +1348,33 @@ button {
 }
 
 .change-recent {
-  margin-top: 4px;
-}
-
-.change-recent h3 {
-  font-size: 0.72rem;
-  color: var(--text-muted);
-  margin-bottom: 4px;
-}
-
-.change-recent-item {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 2px 8px;
+}
+
+.change-recent-text {
   font-size: 0.75rem;
   color: var(--text-secondary);
-  padding: 2px 0;
 }
 
-/* 日历上的虚线预览块（create/update 的浮层，不参与重叠布局） */
+/* ============================================================
+   日历上的待确认预览（虚线浮层）
+   ============================================================ */
 .pending-block {
   position: absolute;
   left: 3px;
   right: 3px;
   z-index: 6;
   border: 2px dashed var(--primary);
-  background: color-mix(in srgb, var(--primary) 8%, white);
+  background: color-mix(in srgb, var(--primary) 8%, rgba(255, 255, 255, 0.85));
   border-radius: var(--radius-sm);
   padding: 2px 6px;
   overflow: hidden;
   cursor: default;
-  box-shadow: var(--shadow);
+  box-shadow: 0 2px 8px rgba(91, 91, 214, 0.15);
 }
 
 .pending-block-head {
@@ -1184,20 +1383,19 @@ button {
   gap: 4px;
 }
 
-/* 课表批量预览：同一变更有很多块，用更低调的样式避免满屏闪烁 */
 .pending-block--series {
   border-width: 1.5px;
   opacity: 0.9;
 }
 
 .pending-block--series .pending-actions {
-  display: none; /* 批量确认走侧边栏卡片，块上不放按钮防止误点 */
+  display: none;
 }
 
 .pending-block-title {
   font-size: 0.72rem;
   font-weight: 600;
-  color: var(--primary);
+  color: var(--primary-strong);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1228,8 +1426,8 @@ button {
   width: 20px;
   height: 20px;
   border-radius: 50%;
-  border: 1px solid var(--border-strong);
-  background: var(--surface);
+  border: 1px solid var(--hairline);
+  background: rgba(255, 255, 255, 0.9);
   cursor: pointer;
   font-size: 0.7rem;
   line-height: 1;
@@ -1245,18 +1443,18 @@ button {
 }
 
 .pending-btn--ok {
-  color: #16a34a;
-  border-color: #16a34a;
+  color: var(--ok);
+  border-color: rgba(10, 159, 110, 0.55);
 }
 
 .pending-btn--ok:hover:not(:disabled) {
-  background: #16a34a;
+  background: var(--ok);
   color: #fff;
 }
 
 .pending-btn--no {
   color: var(--danger);
-  border-color: var(--danger);
+  border-color: rgba(215, 0, 64, 0.5);
 }
 
 .pending-btn--no:hover:not(:disabled) {
@@ -1264,7 +1462,6 @@ button {
   color: #fff;
 }
 
-/* 待删除的日程块：红色虚线描边 + 标题划线 */
 .event-block--pending-delete {
   outline: 2px dashed var(--danger);
   outline-offset: -2px;
@@ -1276,22 +1473,136 @@ button {
 }
 
 /* ============================================================
-   通用
+   弹窗（玻璃浮层 sheet，同心圆角：外 24 / 内 12）
    ============================================================ */
-.error-banner {
-  background: var(--danger-soft);
-  color: var(--danger);
-  padding: 8px 16px;
-  font-size: 0.8rem;
+.dialog-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(23, 32, 66, 0.28);
+  backdrop-filter: blur(8px) saturate(1.3);
+  -webkit-backdrop-filter: blur(8px) saturate(1.3);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 50;
+  padding: 16px;
 }
 
-.error-text {
+.dialog {
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: var(--blur);
+  -webkit-backdrop-filter: var(--blur);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--specular), var(--shadow-lg);
+  width: min(480px, 100%);
+  max-height: 90vh;
+  overflow-y: auto;
+  padding: 22px;
+}
+
+.dialog h2 {
+  font-size: 1.05rem;
+  margin-bottom: 14px;
+}
+
+.dialog-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 12px;
+  min-width: 0;
+}
+
+.dialog-field label {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.dialog-field input,
+.dialog-field select,
+.dialog-field textarea {
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius);
+  background: rgba(255, 255, 255, 0.78);
+  padding: 8px 11px;
+  font-size: 0.88rem;
+  font-family: inherit;
+  color: var(--text);
+}
+
+.dialog-field input:focus,
+.dialog-field select:focus,
+.dialog-field textarea:focus {
+  outline: 2px solid var(--primary);
+  outline-offset: -1px;
+  border-color: transparent;
+}
+
+.dialog-field textarea {
+  resize: vertical;
+  min-height: 64px;
+}
+
+.dialog-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+/* datetime-local 空值提示（第八轮）：原生占位段跟随浏览器语言且 placeholder 属性无效，
+   空值未聚焦时用覆盖层画固定「yyyy/mm/dd --:--」，原生段以透明字色隐藏 */
+.dt-wrap {
+  position: relative;
+  display: flex;
+}
+
+.dt-wrap input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 必须两个类叠够优先级：单类 (0,1,0) 会输给 .dialog-field input 的 color: var(--text) (0,1,1)，
+   透明失效 → 原生占位段与覆盖文字同时可见（重影事故，第八轮修复） */
+.dt-wrap input.dt-input--hinted {
+  color: transparent;
+}
+
+.dt-hint {
+  position: absolute;
+  left: 12px; /* 对齐 .dialog-field input 的 1px 边框 + 11px 内边距 */
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 0.88rem;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.dialog-error {
+  background: var(--danger-soft);
+  border: 1px solid rgba(215, 0, 64, 0.22);
   color: var(--danger);
+  border-radius: var(--radius);
+  padding: 8px 11px;
   font-size: 0.8rem;
+  margin-bottom: 12px;
+}
+
+.dialog-footer {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  align-items: center;
+  margin-top: 16px;
+}
+
+.dialog-footer .spacer {
+  flex: 1;
 }
 
 /* ============================================================
-   分类选择器（弹窗内自定义下拉：色点 + 名称，支持内联新建）
+   分类选择器（自定义下拉：色点 + 名称，支持内联新建）
    ============================================================ */
 .cat-picker {
   position: relative;
@@ -1302,11 +1613,11 @@ button {
   display: flex;
   align-items: center;
   gap: 6px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  padding: 8px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius);
+  background: rgba(255, 255, 255, 0.78);
+  padding: 8px 11px;
   font-size: 0.88rem;
-  background: var(--surface);
   color: var(--text);
   cursor: pointer;
   text-align: left;
@@ -1324,17 +1635,19 @@ button {
 
 .cat-picker-menu {
   position: absolute;
-  top: calc(100% + 4px);
+  top: calc(100% + 6px);
   left: 0;
   right: 0;
   z-index: 60;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  box-shadow: var(--shadow-lg);
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: var(--blur);
+  -webkit-backdrop-filter: var(--blur);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--specular), var(--shadow-lg);
   max-height: 260px;
   overflow-y: auto;
-  padding: 4px;
+  padding: 5px;
 }
 
 .cat-option {
@@ -1344,8 +1657,9 @@ button {
   gap: 8px;
   border: none;
   background: none;
-  padding: 7px 8px;
-  border-radius: 4px;
+  height: var(--ctrl-h);
+  padding: 0 9px;
+  border-radius: var(--radius);
   font-size: 0.85rem;
   color: var(--text);
   cursor: pointer;
@@ -1353,27 +1667,22 @@ button {
 }
 
 .cat-option:hover {
-  background: var(--surface-dim);
+  background: rgba(91, 91, 214, 0.08);
 }
 
 .cat-option.active {
   background: var(--primary-soft);
-  color: var(--primary);
+  color: var(--primary-strong);
   font-weight: 600;
 }
 
 .cat-option--new {
-  color: var(--primary);
-}
-
-.dot--none {
-  border: 1px dashed var(--border-strong);
-  background: transparent;
+  color: var(--primary-strong);
 }
 
 .cat-picker-sep {
   height: 1px;
-  background: var(--border);
+  background: var(--hairline);
   margin: 4px 0;
 }
 
@@ -1386,9 +1695,9 @@ button {
 
 .cat-create-name {
   width: 100%;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  padding: 6px 8px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius);
+  padding: 6px 9px;
   font-size: 0.85rem;
   font-family: inherit;
 }
@@ -1425,7 +1734,7 @@ button {
   height: 20px;
   border-radius: 50%;
   overflow: hidden;
-  border: 1px dashed var(--border-strong);
+  border: 1px dashed rgba(100, 116, 139, 0.5);
   cursor: pointer;
   flex-shrink: 0;
 }
@@ -1453,6 +1762,22 @@ button {
 }
 
 .cat-create-actions .btn {
-  padding: 5px 12px;
+  padding: 5px 13px;
+  font-size: 0.8rem;
+}
+
+/* ============================================================
+   通用
+   ============================================================ */
+.error-banner {
+  background: var(--danger-soft);
+  color: var(--danger);
+  padding: 8px 16px;
+  font-size: 0.8rem;
+  flex-shrink: 0;
+}
+
+.error-text {
+  color: var(--danger);
   font-size: 0.8rem;
 }

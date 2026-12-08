@@ -73,6 +73,9 @@ backend/
 │   ├── services/           # 业务逻辑：排期、空闲扫描、冲突检测、统计...
 │   ├── models/             # SQLAlchemy ORM 表模型
 │   ├── db/                 # Engine / SessionLocal / Base
+│   ├── channels/           # 渠道适配层（阶段 9 起）：外部消息渠道 ↔ Agent 循环
+│   │   ├── wecom_crypto.py #   企微回调验签 + AES-256-CBC 加解密（纯函数）
+│   │   └── wecom.py        #   消息编排：去重/指令/驱动 agent_stream/主动推送
 │   └── agent/              # ⭐ Agent 层（阶段 3 起）
 │       ├── llm.py          #   唯一与 LLM 供应商耦合的文件
 │       ├── tools.py        #   工具定义与注册表
@@ -81,10 +84,11 @@ backend/
 └── tests/
 ```
 
-**两条铁律**（AI 助手与人类开发者共同遵守，见根目录 CLAUDE.md）：
+**三条铁律**（AI 助手与人类开发者共同遵守，见根目录 CLAUDE.md）：
 
 1. 依赖方向单向：`api → services → models/db`，禁止反向；路由层不写业务逻辑。
 2. `agent/tools.py` 里的工具实现只调用 `services`，不直接操作 ORM——**AI 与人工共用同一套业务规则**。
+3. `channels/`（阶段 9 起）与 `api/` 同级，是**入口适配层**：可调用 `agent/` 与 `services/`（复用同一 Agent 循环与业务规则），但 agent/services 绝不可反向依赖 channels——保证 Agent 核心渠道无关，加新渠道只加适配层。
 
 ## 4. 前端结构（阶段 2 已落地）
 
@@ -109,12 +113,14 @@ frontend/src/
 │   │   └── TodoPanel.tsx       # 待办列表 + 快速添加 + 拖拽源（dataTransfer 携带转化数据）
 │   └── copilot/
 │       └── CopilotPlaceholder.tsx  # 阶段 3 替换为流式对话界面
-├── store/uiStore.ts    # Zustand：视图/当前日期/弹窗/分类筛选（纯 UI 状态）
-├── App.tsx             # 布局壳：工具栏 + 日历区 + 右侧边栏（Todo + Copilot）
+├── store/uiStore.ts    # Zustand：视图/当前日期/弹窗（纯 UI 状态）
+├── App.tsx             # 布局壳：日历区(工具栏+视图+Todo玻璃浮层) + 全高 chat 窗(可拖宽/隐藏)
 └── main.tsx            # 入口：QueryClientProvider
 ```
 
-**状态管理分工**（重要约定）：服务器数据（日程/待办/分类）**只**存在于 TanStack Query 缓存，变更后按 queryKey 前缀失效、所有视图自动刷新；纯 UI 状态（当前视图、选中日期、弹窗、筛选）**只**进 Zustand。两者不越界、不重复存储。
+**状态管理分工**（重要约定）：服务器数据（日程/待办/分类）**只**存在于 TanStack Query 缓存，变更后按 queryKey 前缀失效、所有视图自动刷新；纯 UI 状态（当前视图、选中日期、弹窗）**只**进 Zustand。两者不越界、不重复存储。
+
+**视觉与布局（2026-12-08 用户定版，Apple「Adopting Liquid Glass」规范）**：玻璃材质只用于控制层（一体式日历卡片、chat 面板、工具栏条、浮层控件），内容层（网格、日程块、消息文本）保持近实底高可读；玻璃表面 = 半透明 + backdrop blur/saturate + 顶缘镜面高光（inset white）+ 柔影；控件胶囊形、同心圆角、按压缩放。布局：左「日历一体卡片（工具栏头部 + 视图内容）」+ 右「全高玻璃面板（Todo 固定 1/3 + AI 对话 2/3）」；chat 面板左缘拖宽（300-720px）、可隐藏为右缘浮标，均持久化 localStorage；月视图为**多月页垂直堆叠 + scroll-snap 无缝滚动**（IntersectionObserver 吸附回写 currentDate，工具栏箭头做标准月精确跳动）；变更确认卡片位于 chat 输入框上方（已应用仅留最近 1 条）。
 
 ## 5. 数据模型（阶段 1 已落地，字段级）
 
@@ -124,6 +130,7 @@ erDiagram
     EventSeries ||--o{ Event : "重复日程批次"
     Conversation ||--o{ Message : "包含"
     Conversation ||--o{ PendingChange : "产生"
+    Message ||--o{ PendingChange : "触发变更"
     PendingChange }o--o| Event : "作用于"
     PendingChange }o--o| Todo : "作用于"
 ```
@@ -134,10 +141,10 @@ erDiagram
 | Event | title、start_at、end_at（CHECK: end>start）、description、location、category_id、series_id、source(manual/agent)、plan_task（AI 学习规划批次标记，动态重排只认它） | ✅ 阶段 1 |
 | EventSeries | name、description —— 一批重复日程（如整学期课表），支持整组撤销 | ✅ 阶段 1 |
 | Todo | title、due_at、status(pending/done)、estimate_minutes、source —— 按用户反馈不设优先级/分类 | ✅ 阶段 1 |
-| Conversation / Message | Agent 对话历史（即 LLM 的「记忆」），完整转录含工具调用与结果；user 消息可带 image_ids_json | ✅ 阶段 3/6 |
+| Conversation / Message | Agent 对话历史（即 LLM 的「记忆」），完整转录含工具调用与结果；user 消息可带 image_ids_json；Conversation.channel_key 绑定外部渠道会话（唯一索引，如 "wecom:zhangsan"，网页会话为 NULL） | ✅ 阶段 3/6/9 |
 | Upload | 上传文件元数据（图片/PDF，MIME 白名单、uuid 重命名；文件本体存 data/uploads/，Docker 中位于数据卷） | ✅ 阶段 6/7 |
 | UserPreference | 学习偏好与精力模型：睡眠窗口、每日/周末学习上限、学习块时长范围、每日固定占用（午休等）；排期算法的约束来源，修改走 PendingChange | ✅ 阶段 7 |
-| PendingChange | ⭐ 待确认的 AI 变更（人机协同核心） | 阶段 4 |
+| PendingChange | ⭐ 待确认的 AI 变更（人机协同核心）；conversation_id 记录来源会话，source_message_id 记录触发变更的用户消息 | 阶段 4 |
 | UserPreference | 用户偏好与精力模型（午休/睡眠/周末上限…） | 阶段 7 |
 
 所有业务表统一带：`id`（自增主键）、`user_id`（预留多用户，当前恒为 1，有索引）、`created_at` / `updated_at`。
@@ -187,9 +194,11 @@ erDiagram
 | 只读 | `analyze_document`（pypdf） | PDF → 页数/题号计数/文本摘录等**确定性事实**，耗时估算由模型基于事实判断 | ✅ 阶段 7 |
 | 只读 | `scan_free_slots` | 扫描空闲窗口（避开日程 + 遵守睡眠/午休偏好） | ✅ 阶段 7 |
 | 只读 | `get_preferences` | 读取学习偏好 | ✅ 阶段 7 |
+| 只读 | `query_categories` | 全部已有分类（id/名称/颜色） | ✅ 阶段 8 后（用户授权） |
+| **写入** | `propose_category_changes` | 分类新建/改名/改色——同样走 PendingChange 确认与撤销 | ✅ 阶段 8 后 |
 | 交互 | `ask_user`（结构化澄清问题 + 选项） | SSE 推 ask_user 事件渲染可点选卡片；本轮结束，等用户下一条消息 | ✅ 阶段 5 |
 | **写入** | `propose_event_changes` / `propose_todo_changes` | **不直接改数据**，批量生成 PendingChange；结果自动附带冲突信息 | ✅ 阶段 4 |
-| **写入** | `propose_series_events`（课表批量） | 后端**确定性展开**整学期实例，整组存为一条 PendingChange(entity_type='series')，一次确认/一次撤销 | ✅ 阶段 6 |
+| **写入** | `propose_series_events`（课表批量） | 后端**确定性展开**整学期实例（`exclude_dates` 跳过单日停课/放假，模型从校历识别日期、算法执行排除）；仅用户明确要求分类时才查询并传入分类 ID，省略 `category_id` 则保持未分类；整组存为一条 PendingChange(entity_type='series')，一次确认/一次撤销 | ✅ 阶段 6 |
 | **写入** | `propose_preferences` | 偏好修改同样走 PendingChange（确认生效、可撤销） | ✅ 阶段 7 |
 | **写入** | `propose_study_plan` | 确定性排期算法切学习块，批量生成 event 类 PendingChange；容量不足 feasible=false 不硬塞 | ✅ 阶段 7 |
 | **写入** | `propose_reschedule` | 动态重排：按 `plan_task` 标记定位 AI 学习块，删旧建新一批变更原子生效；DDL 沿用原计划 | ✅ 阶段 8 |
@@ -213,11 +222,14 @@ stateDiagram-v2
     undone --> [*]
 ```
 
-- PendingChange 记录：操作类型（create/update/delete）、目标实体、变更 payload（JSON）、来源会话（conversation_id）、状态；**撤销的数据基础**是 accept 时写入的 before_snapshot（update/delete 的目标原值）或 applied_entity_id（create 的新实体 id）。
+- PendingChange 记录：操作类型（create/update/delete）、目标实体、变更 payload（JSON）、来源会话（conversation_id）与触发用户消息（source_message_id）、状态；**撤销的数据基础**是 accept 时写入的 before_snapshot（update/delete 的目标原值）或 applied_entity_id（create 的新实体 id）。
+- 已应用变更汇总与撤销按 `source_message_id` 分组，只显示并撤销当前对话最近一条产生变更的用户消息；没有产生变更的新消息不会覆盖该组。
+- 待确认变更只在来源对话显示；新对话不带入旧会话的待确认项，回到原对话仍可处理。「全部接受」只接受当前对话最近一条产生变更的用户消息，其余待处理项可单独接受或拒绝。
 - 前端日历把 pending 的 create/update 渲染成**虚线半透明预览块**（浮层，不参与重叠布局），块上内嵌 [✓]/[✗]；delete 在原日程块上加红虚线标记；侧边栏变更卡片提供字段级 **Diff**（如 `16:00–17:00 → 16:30–17:30`）、[全部接受] 与已应用变更的 **[撤销]**。
 - 批量接受是**同一事务**：任何一条失败（如目标已被手动删除）则整批回滚，日历不会出现"接受了一半"的中间态。
 - 双保险设计：提示词明令「绝不声称已完成」（第一道），工具层根本没有直接写入能力、只能生成 pending（第二道）。
 - **自动模式**（2026-12-05 用户要求增补，默认关闭）：`ChatRequest.auto_mode=true` 时，Agent 循环在 propose 成功后立即接受本批变更（复用 accept_all 的同一事务），SSE 发 `changes_applied`（替代 `changes_proposed`），并在喂回模型的工具结果里加 `auto_applied` 标记——模型据此把措辞从「请确认」改为「已完成、可撤销」。关键设计：**自动模式不绕过 PendingChange**，变更记录、审计与撤销通道完整保留，只是把「人点接受」换成「系统接受」；两种工作模式（确认/自动）注入系统提示词，措辞规范各不相同。
+- **确认模式等待用户选择**：propose 成功后发 `changes_proposed` 并暂停 Agent，前端可接受/拒绝；所有变更处理完成后，Agent 才将选择结果回填工具记录并生成最终回复。等待期间 SSE 心跳保持连接，用户完成选择后本轮正常结束，前端恢复发送和新建对话。
 
 ### 6.4 对话与上下文管理
 
@@ -234,7 +246,7 @@ Agent 一轮回复可能持续几秒到几十秒（含多次工具调用），�
 - SSE 就是普通 HTTP 响应（`text/event-stream`），FastAPI 原生支持、Vite proxy/Nginx 直接可转、浏览器 EventSource 自带断线重连；
 - WebSocket 的双向能力这里用不上，还要额外处理连接管理。
 
-SSE 事件类型全集：`conversation`（会话就绪，前端保存 id）、`message_delta`（文本增量逐字渲染）、`tool_call`（工具调用 start/end + 人类可读摘要）、`changes_proposed`（生成待确认变更，确认模式）、`changes_applied`（已自动应用，自动模式）、`ask_user`（澄清问题 + 可点选选项）、`done` / `error`。
+SSE 事件类型全集：`conversation`（会话就绪，前端保存 id）、`message_delta`（文本增量逐字渲染）、`tool_call`（工具调用 start/end + 人类可读摘要）、`changes_proposed`（生成待确认变更，确认模式）、`changes_waiting`（确认期间的心跳）、`changes_resolved`（用户处理结果）、`changes_applied`（已自动应用，自动模式）、`ask_user`（澄清问题 + 可点选选项）、`done` / `error`。
 
 ## 7. LLM 接入层（通义千问）
 
@@ -280,6 +292,6 @@ SSE 事件类型全集：`conversation`（会话就绪，前端保存 id）、`m
 
 ## 10. 未来扩展（当前不做，但设计上留了口子）
 
-- **企业微信渠道**（已决议暂缓）：Agent 核心与渠道无关；未来接入时新增 `channels/wecom` 适配层（回调 URL 验证、消息加解密、卡片回复、定时推送），复用同一套工具与 PendingChange 机制（企微里用「确认卡片」代替网页预览块）。
+- **企业微信渠道**：v1 已在阶段 9 实现（`channels/wecom`：回调验签解密、文字消息驱动 Agent、指令确认/拒绝、主动推送）。深化候选：语音消息、模板卡片确认（代替文字指令）、定时推送（每日简报/DDL 提醒，需引入后台任务调度）。
 - **多用户**：表结构已预留 `user_id`；届时补登录鉴权与数据隔离即可。
 - **PostgreSQL / 云端部署**：改 `DATABASE_URL` + compose 加 db 服务。

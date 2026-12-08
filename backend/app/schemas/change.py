@@ -12,11 +12,12 @@ class SeriesPreviewEvent(BaseModel):
     start_at: datetime
     end_at: datetime
     location: str = ""
+    category_id: int | None = None
 
 
 class PendingChangeRead(BaseModel):
     id: int
-    entity_type: Literal["event", "todo", "series", "preference"]
+    entity_type: Literal["event", "todo", "series", "preference", "category"]
     operation: Literal["create", "update", "delete"]
     entity_id: int | None
     payload: dict  # create=完整字段 / update=变更字段 / delete={} / series=整份课表定义
@@ -26,6 +27,7 @@ class PendingChangeRead(BaseModel):
     preview_events: list[SeriesPreviewEvent] | None = None
     status: Literal["pending", "accepted", "rejected", "undone"]
     conversation_id: int | None
+    source_message_id: int | None
     created_at: datetime
     resolved_at: datetime | None
 

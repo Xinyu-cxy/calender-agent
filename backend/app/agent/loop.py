@@ -18,12 +18,15 @@
 4. MAX_TOOL_ROUNDS 防失控：模型理论上可能无限循环调用工具，硬性封顶。
 """
 import json
-from collections.abc import Iterator
+import time
+from collections.abc import Generator, Iterator
 
 from openai import OpenAIError
+from sqlalchemy import select
 
 from app.agent import llm, prompts, tools
 from app.db.session import SessionLocal
+from app.models import PendingChange
 from app.services import changes as changes_service
 from app.services import chat as chat_service
 
@@ -55,6 +58,15 @@ def _summarize(tool_name: str, result_json: str) -> str:
         return "执行完成"
     if isinstance(data, dict) and "error" in data:
         return f"失败：{data['error']}"
+    resolution = data.get("user_resolution", {}).get("decision")
+    if resolution == "accepted":
+        return "用户已接受变更"
+    if resolution == "rejected":
+        return "用户已拒绝变更"
+    if resolution == "undone":
+        return "用户已撤销变更"
+    if resolution == "mixed":
+        return "用户已处理变更"
     if tool_name == "query_events":
         return f"查到 {data.get('count', 0)} 条日程"
     if tool_name == "query_todos":
@@ -76,6 +88,8 @@ def _summarize(tool_name: str, result_json: str) -> str:
         return f"识别为{kind}，提取到 {n} 条信息"
     if tool_name == "analyze_document":
         return f"解析文档：{data.get('pages', '?')} 页，疑似 {data.get('question_count', 0)} 题"
+    if tool_name == "query_categories":
+        return f"查到 {data.get('count', 0)} 个分类"
     if tool_name == "scan_free_slots":
         return f"找到 {data.get('count', 0)} 段空闲（共 {data.get('total_minutes', 0)} 分钟）"
     if tool_name == "get_preferences":
@@ -86,8 +100,15 @@ def _summarize(tool_name: str, result_json: str) -> str:
             f"共 {data.get('total_busy_minutes', 0)} 分钟"
         )
     if tool_name == "propose_series_events":
+        if data.get("auto_apply_error"):
+            return str(data["auto_apply_error"])
+        if data.get("errors"):
+            return f"课表提议失败：{data['errors'][0].get('error', '参数无效')}"
+        category = f"，分类：{data['category_name']}" if data.get("category_name") else ""
+        if data.get("auto_applied"):
+            return f"课表已自动导入 {data.get('instance_count', 0)} 节课{category}（可撤销）"
         if data.get("instance_count"):
-            return f"生成课表预览（{data['instance_count']} 节课），待用户确认"
+            return f"生成课表预览（{data['instance_count']} 节课{category}），待用户确认"
         return "已生成课表预览，待用户确认"
     if tool_name == "propose_study_plan" and data.get("feasible") is False:
         return (
@@ -147,6 +168,46 @@ def _auto_apply(db, change_ids: list[int], result_json: str) -> tuple[str, bool]
     return json.dumps(obj, ensure_ascii=False), True
 
 
+def _wait_for_change_resolution(
+    db, change_ids: list[int]
+) -> Generator[str, None, dict[int, str]]:
+    """等待用户处理本轮提议，并用 SSE 心跳保持连接。"""
+    while True:
+        db.expire_all()
+        rows = db.execute(
+            select(PendingChange.id, PendingChange.status).where(
+                PendingChange.id.in_(change_ids)
+            )
+        ).all()
+        statuses = {change_id: status for change_id, status in rows}
+        if len(statuses) != len(change_ids):
+            raise RuntimeError("等待确认的变更已不存在，无法继续对话")
+        if all(status != "pending" for status in statuses.values()):
+            return statuses
+        yield _sse("changes_waiting", {"change_ids": change_ids})
+        time.sleep(0.5)
+
+
+def _record_user_resolution(result_json: str, statuses: dict[int, str]) -> str:
+    """把接受/拒绝结果回填给模型，避免模型误称仍待确认或已经应用。"""
+    data = json.loads(result_json)
+    values = list(statuses.values())
+    if all(status == "accepted" for status in values):
+        decision = "accepted"
+    elif all(status == "rejected" for status in values):
+        decision = "rejected"
+    elif all(status == "undone" for status in values):
+        decision = "undone"
+    else:
+        decision = "mixed"
+    data["user_resolution"] = {
+        "decision": decision,
+        "statuses": [{"change_id": change_id, "status": status}
+                     for change_id, status in statuses.items()],
+    }
+    return json.dumps(data, ensure_ascii=False)
+
+
 def agent_stream(
     conversation_id: int | None,
     user_text: str,
@@ -155,7 +216,7 @@ def agent_stream(
 ) -> Iterator[str]:
     """执行一轮 Agent 对话，流式产出 SSE 事件。
 
-    auto_mode=False（默认，确认模式）：propose_* 只生成待确认预览（changes_proposed）；
+    auto_mode=False（默认，确认模式）：提议后等待用户接受/拒绝，再生成最终回复；
     auto_mode=True（自动模式）：提议后立即由系统接受（changes_applied），
     变更记录仍保留、可撤销——自动模式只是把「人点接受」换成「系统接受」。
 
@@ -163,7 +224,8 @@ def agent_stream(
     - conversation:     {conversation_id}        会话已就绪（新建时前端保存 id）
     - message_delta:    {text}                   助手回复文本增量（逐字渲染）
     - tool_call:        {status, tool, call_id, summary?}  工具调用开始/结束
-    - changes_proposed: {change_ids, count}      生成了待确认变更（确认模式）
+    - changes_proposed: {change_ids, count}      生成待确认变更（确认模式，等待用户选择）
+    - changes_waiting:  {change_ids}             保持确认中的 SSE 连接
     - changes_applied:  {change_ids, count}      变更已自动应用（自动模式）
     - ask_user:         {question, options}      澄清问题（前端渲染选项卡片）
     - error:            {message}                可展示给用户的错误
@@ -178,7 +240,7 @@ def agent_stream(
             yield _sse("error", {"message": f"会话不可用：{exc}"})
             return
         yield _sse("conversation", {"conversation_id": conv.id})
-        chat_service.add_message(
+        user_message = chat_service.add_message(
             db,
             conv.id,
             "user",
@@ -261,12 +323,19 @@ def agent_stream(
             )
 
             for call in ordered:
+                wait_for_decision: list[int] = []
                 yield _sse(
                     "tool_call",
                     {"status": "start", "tool": call["name"], "call_id": call["id"]},
                 )
                 result = tools.execute_tool(
-                    db, call["name"], call["arguments"], context={"conversation_id": conv.id}
+                    db,
+                    call["name"],
+                    call["arguments"],
+                    context={
+                        "conversation_id": conv.id,
+                        "source_message_id": user_message.id,
+                    },
                 )
                 # 写入类提议：确认模式发 changes_proposed（等用户点接受）；
                 # 自动模式立即接受（同一事务）并发 changes_applied，
@@ -282,13 +351,14 @@ def agent_stream(
                             if applied_ok:
                                 yield _sse(
                                     "changes_applied",
-                                    {"change_ids": proposed, "count": len(proposed)},
+                                    {
+                                        "change_ids": proposed,
+                                        "count": len(proposed),
+                                        "summary": _summarize(call["name"], result),
+                                    },
                                 )
                         else:
-                            yield _sse(
-                                "changes_proposed",
-                                {"change_ids": proposed, "count": len(proposed)},
-                            )
+                            wait_for_decision = proposed
                 # 澄清提问：把结构化问题推给前端（渲染成可点选的选项卡片）
                 if call["name"] == "ask_user":
                     try:
@@ -304,16 +374,7 @@ def agent_stream(
                                 "call_id": call["id"],
                             },
                         )
-                yield _sse(
-                    "tool_call",
-                    {
-                        "status": "end",
-                        "tool": call["name"],
-                        "call_id": call["id"],
-                        "summary": _summarize(call["name"], result),
-                    },
-                )
-                chat_service.add_message(
+                tool_message = chat_service.add_message(
                     db,
                     conv.id,
                     "tool",
@@ -322,6 +383,44 @@ def agent_stream(
                     tool_name=call["name"],
                 )
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
+                if wait_for_decision:
+                    yield _sse(
+                        "changes_proposed",
+                        {"change_ids": wait_for_decision, "count": len(wait_for_decision)},
+                    )
+                    yield _sse(
+                        "tool_call",
+                        {
+                            "status": "end",
+                            "tool": call["name"],
+                            "call_id": call["id"],
+                            "summary": "等待你接受或拒绝",
+                        },
+                    )
+                    statuses = yield from _wait_for_change_resolution(db, wait_for_decision)
+                    result = _record_user_resolution(result, statuses)
+                    tool_message.content = result
+                    db.commit()
+                    messages[-1]["content"] = result
+                    yield _sse(
+                        "changes_resolved",
+                        {
+                            "change_ids": wait_for_decision,
+                            "statuses": statuses,
+                            "tool": call["name"],
+                            "summary": _summarize(call["name"], result),
+                        },
+                    )
+                else:
+                    yield _sse(
+                        "tool_call",
+                        {
+                            "status": "end",
+                            "tool": call["name"],
+                            "call_id": call["id"],
+                            "summary": _summarize(call["name"], result),
+                        },
+                    )
             # 回到循环顶部：带着工具结果再次请求 LLM
 
         yield _sse("error", {"message": f"工具调用轮数超过上限（{MAX_TOOL_ROUNDS}），已终止本轮"})

@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import app.agent.loop as loop_module
+import app.channels.wecom_bot as wecom_bot_module
 from app.db.session import Base, get_db
 from app.main import app
 
@@ -69,6 +70,9 @@ def client(
     app.dependency_overrides[get_db] = _override_get_db
     # Agent 循环自开的会话也指向同一个内存库（StaticPool 同一连接，串行使用无冲突）
     monkeypatch.setattr(loop_module, "session_factory", db_session_factory)
+    # 测试绝不启动智能机器人长连接客户端：开发机 .env 已配真凭证，TestClient 的
+    # lifespan 会真去订阅——而每个机器人仅一条长连接，测试订阅会踢掉用户的生产连接
+    monkeypatch.setattr(wecom_bot_module, "is_configured", lambda: False)
     with TestClient(app) as test_client:
         yield test_client
     app.dependency_overrides.clear()

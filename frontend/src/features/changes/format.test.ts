@@ -1,7 +1,15 @@
 /** 变更描述/Diff/预览定位的单测。 */
 import { describe, expect, it } from 'vitest'
 import type { PendingChangeDTO } from '../../api/types'
-import { describeChange, diffLines, fmtRange, ghostRange } from './format'
+import {
+  describeChange,
+  diffLines,
+  fmtRange,
+  ghostRange,
+  mostRecentMessageChanges,
+  pendingChangesForConversation,
+  summarizeChangeBatch,
+} from './format'
 
 function change(partial: Partial<PendingChangeDTO>): PendingChangeDTO {
   return {
@@ -14,6 +22,7 @@ function change(partial: Partial<PendingChangeDTO>): PendingChangeDTO {
     preview_events: null,
     status: 'pending',
     conversation_id: null,
+    source_message_id: null,
     created_at: '',
     resolved_at: null,
     ...partial,
@@ -102,8 +111,8 @@ describe('series 变更', () => {
       entity_type: 'series',
       payload: { series_name: '课表' },
       preview_events: [
-        { title: 'a', start_at: '', end_at: '', location: '' },
-        { title: 'b', start_at: '', end_at: '', location: '' },
+        { title: 'a', start_at: '', end_at: '', location: '', category_id: null },
+        { title: 'b', start_at: '', end_at: '', location: '', category_id: null },
       ],
     })
     expect(describeChange(c)).toBe('新建课表「课表」（共 2 节课）')
@@ -126,6 +135,60 @@ describe('preference 变更', () => {
       { label: '最晚学习', before: '23:00', after: '22:30' },
       { label: '固定占用', before: '无', after: '12:00-14:00(午休)' },
     ])
+  })
+})
+
+describe('summarizeChangeBatch', () => {
+  it('只聚合数量不写标题', () => {
+    const list = [
+      change({ entity_type: 'event', operation: 'create', payload: { title: 'A' } }),
+      change({ id: 2, entity_type: 'event', operation: 'create', payload: { title: 'B' } }),
+      change({ id: 3, entity_type: 'todo', operation: 'delete', payload: {}, entity_snapshot: { title: 'C' } }),
+    ]
+    expect(summarizeChangeBatch(list)).toBe('新建 2 日程，删除 1 待办')
+  })
+
+  it('课表批量按实例数计', () => {
+    const list = [
+      change({
+        entity_type: 'series',
+        payload: { series_name: '课表', instance_count: 66 },
+      }),
+    ]
+    expect(summarizeChangeBatch(list)).toBe('新建 66 日程')
+  })
+})
+
+describe('mostRecentMessageChanges', () => {
+  it('只保留最近一条产生变更的用户消息', () => {
+    const list = [
+      change({ id: 1, source_message_id: 10 }),
+      change({ id: 2, source_message_id: 10 }),
+      change({ id: 3, source_message_id: 14 }),
+    ]
+    expect(mostRecentMessageChanges(list).map((item) => item.id)).toEqual([3])
+  })
+
+  it('兼容尚未关联用户消息的旧变更记录', () => {
+    const list = [change({ id: 1 }), change({ id: 2 })]
+    expect(mostRecentMessageChanges(list)).toEqual(list)
+  })
+})
+
+describe('pendingChangesForConversation', () => {
+  it('只返回当前对话的待确认变更', () => {
+    const list = [
+      change({ id: 1, status: 'pending', conversation_id: 10 }),
+      change({ id: 2, status: 'pending', conversation_id: 10, source_message_id: 15 }),
+      change({ id: 3, status: 'pending', conversation_id: 11 }),
+      change({ id: 4, status: 'accepted', conversation_id: 10 }),
+    ]
+    expect(pendingChangesForConversation(list, 10).map((item) => item.id)).toEqual([1, 2])
+  })
+
+  it('新对话不继承待确认变更', () => {
+    const list = [change({ id: 1, status: 'pending', conversation_id: 10 })]
+    expect(pendingChangesForConversation(list, null)).toEqual([])
   })
 })
 

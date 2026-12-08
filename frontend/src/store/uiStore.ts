@@ -25,6 +25,8 @@ interface UiState {
   view: ViewType
   currentDate: string // 'yyyy-MM-dd'，用字符串保持 store 可序列化
   dialog: DialogState | null
+  /** 新建待办弹窗（第八轮：与「新建日程」同规格，替代头部内联表单） */
+  todoDialog: boolean
   setView: (view: ViewType) => void
   setCurrentDate: (date: Date | string) => void
   navigate: (delta: 1 | -1) => void
@@ -32,12 +34,15 @@ interface UiState {
   openCreateDialog: (preset?: Omit<DialogState, 'mode'>) => void
   openEditDialog: (eventId: number) => void
   closeDialog: () => void
+  openTodoDialog: () => void
+  closeTodoDialog: () => void
 }
 
 export const useUiStore = create<UiState>()((set, get) => ({
   view: 'week',
   currentDate: format(new Date(), 'yyyy-MM-dd'),
   dialog: null,
+  todoDialog: false,
 
   setView: (view) => set({ view }),
   setCurrentDate: (date) =>
@@ -54,4 +59,6 @@ export const useUiStore = create<UiState>()((set, get) => ({
   openCreateDialog: (preset = {}) => set({ dialog: { mode: 'create', ...preset } }),
   openEditDialog: (eventId) => set({ dialog: { mode: 'edit', eventId } }),
   closeDialog: () => set({ dialog: null }),
+  openTodoDialog: () => set({ todoDialog: true }),
+  closeTodoDialog: () => set({ todoDialog: false }),
 }))
